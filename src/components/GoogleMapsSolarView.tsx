@@ -25,7 +25,14 @@ import {
   Calendar,
   Zap,
 } from 'lucide-react';
-import { SolarCalculationResult, SolarInputParameters, NOAALocation, SolarUpdateOptions } from '../types/solar';
+import {
+  SolarCalculationResult,
+  SolarInputParameters,
+  NOAALocation,
+  SolarUpdateOptions,
+  CustomOwnTimezoneProfile,
+  CustomTzPolygonPoint,
+} from '../types/solar';
 import { fetchGoogleTimeZone, GoogleTimeZoneResponse } from '../services/googleMapsService';
 import { PlaceSearchControl } from './PlaceSearchControl';
 import { NOAA_LOCATIONS } from '../data/noaaLocations';
@@ -39,6 +46,15 @@ import { TimezoneCoverageOverlay } from './TimezoneCoverageOverlay';
 import { getHistoricalTimezoneOffset, findNextDstTransition } from '../engine/solarEngine';
 import { classifyNoaaTimezone } from '../services/timezoneService';
 import { TimezoneChangeModal } from './TimezoneChangeModal';
+import {
+  computePolygonCentroid,
+  formatCoverageSummary,
+  loadSavedCustomProfilesList,
+  loadStoredCustomTimezoneProfile,
+  normalizeProfileCoverage,
+  resolveCustomOwnProfileForLocation,
+  saveCustomTimezoneProfile,
+} from '../services/customTimezoneService';
 
 interface GoogleMapsSolarViewProps {
   apiKey: string;
@@ -47,6 +63,8 @@ interface GoogleMapsSolarViewProps {
   onUpdateParams: (newParams: Partial<SolarInputParameters>, options?: SolarUpdateOptions) => void;
   onClose?: () => void;
   initialSelectedNoaaId?: string;
+  startTerritoryDrawMode?: boolean;
+  onTerritoryDrawModeStarted?: () => void;
 }
 
 export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
@@ -56,13 +74,19 @@ export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
   onUpdateParams,
   onClose,
   initialSelectedNoaaId,
+  startTerritoryDrawMode = false,
+  onTerritoryDrawModeStarted,
 }) => {
   const [mapType, setMapType] = useState<'roadmap' | 'satellite' | 'hybrid' | 'terrain'>('hybrid');
   const [tzData, setTzData] = useState<GoogleTimeZoneResponse | null>(null);
   const [isLoadingTz, setIsLoadingTz] = useState(false);
   const [selectedPlaceName, setSelectedPlaceName] = useState<string>('Local Selecionado');
   const [isTimezoneModalOpen, setIsTimezoneModalOpen] = useState<boolean>(false);
+  const [timezoneModalTab, setTimezoneModalTab] = useState<'systems' | 'same_utc' | 'all_zones' | 'manual' | 'custom_own'>('systems');
   const [mapsTzCategory, setMapsTzCategory] = useState<'all' | TimezoneSystemCategory>('all');
+  const [isDrawingTerritory, setIsDrawingTerritory] = useState<boolean>(false);
+  const [drawingPoints, setDrawingPoints] = useState<CustomTzPolygonPoint[]>([]);
+  const [drawTargetProfile, setDrawTargetProfile] = useState<CustomOwnTimezoneProfile | null>(null);
 
   const activeSystemMode = solarParams.timezoneSystemMode || 'noaa_official';
   const activeSystemMeta =
@@ -108,6 +132,112 @@ export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
     return calculateTimezoneCoverage(offset, solarParams.longitude);
   }, [solarParams.civilTimezoneOffset, solarParams.longitude]);
 
+  const savedCustomProfiles = useMemo(
+    () => loadSavedCustomProfilesList(),
+    [solarParams.customOwnTimezone, isTimezoneModalOpen, isDrawingTerritory]
+  );
+
+  const customLocationMatch = useMemo(
+    () =>
+      resolveCustomOwnProfileForLocation(
+        solarParams.latitude,
+        solarParams.longitude,
+        solarParams.customOwnTimezone,
+        savedCustomProfiles
+      ),
+    [solarParams.latitude, solarParams.longitude, solarParams.customOwnTimezone, savedCustomProfiles]
+  );
+
+  const activeCustomCoverage =
+    activeSystemMode === 'custom_own' && customLocationMatch.matchedProfile?.coverage
+      ? customLocationMatch.matchedProfile.coverage
+      : null;
+
+  const beginTerritoryDrawing = (profileOverride?: CustomOwnTimezoneProfile) => {
+    const base =
+      profileOverride ||
+      customLocationMatch.matchedProfile ||
+      solarParams.customOwnTimezone ||
+      loadStoredCustomTimezoneProfile();
+    const norm = normalizeProfileCoverage(
+      base,
+      solarParams.latitude,
+      solarParams.longitude,
+      selectedPlaceName
+    );
+    const initialPts =
+      norm.coverage?.scopeType === 'drawn_polygon' && norm.coverage.polygonPoints?.length
+        ? norm.coverage.polygonPoints
+        : [];
+    setDrawTargetProfile(norm);
+    setDrawingPoints(initialPts);
+    setIsDrawingTerritory(true);
+    setShowCoverageSwath(true);
+    setIsTimezoneModalOpen(false);
+  };
+
+  const handleSaveDrawnTerritory = () => {
+    if (drawingPoints.length < 3) return;
+    const base =
+      drawTargetProfile ||
+      customLocationMatch.matchedProfile ||
+      solarParams.customOwnTimezone ||
+      loadStoredCustomTimezoneProfile();
+    const norm = normalizeProfileCoverage(
+      base,
+      solarParams.latitude,
+      solarParams.longitude,
+      selectedPlaceName
+    );
+    const centroid = computePolygonCentroid(drawingPoints);
+    const updated: CustomOwnTimezoneProfile = {
+      ...norm,
+      coverage: {
+        ...(norm.coverage || {
+          enabled: true,
+          scopeType: 'drawn_polygon',
+          writtenText: selectedPlaceName,
+          locationName: selectedPlaceName,
+          centerLat: centroid.lat,
+          centerLon: centroid.lng,
+          radiusKm: 150,
+          latMin: centroid.lat - 1,
+          latMax: centroid.lat + 1,
+          lonMin: centroid.lng - 1,
+          lonMax: centroid.lng + 1,
+          meridianWestLon: centroid.lng - 7.5,
+          meridianEastLon: centroid.lng + 7.5,
+        }),
+        enabled: true,
+        scopeType: 'drawn_polygon',
+        polygonPoints: drawingPoints,
+        centerLat: centroid.lat,
+        centerLon: centroid.lng,
+        locationName: norm.coverage?.locationName || selectedPlaceName,
+        writtenText:
+          norm.coverage?.writtenText && norm.coverage.scopeType !== 'global'
+            ? norm.coverage.writtenText
+            : `${norm.coverage?.locationName || selectedPlaceName} (Território Desenhado)`,
+      },
+      updatedAt: Date.now(),
+    };
+    saveCustomTimezoneProfile(updated);
+    onUpdateParams({
+      timezoneSystemMode: 'custom_own',
+      customOwnTimezone: updated,
+    });
+    setIsDrawingTerritory(false);
+    setDrawingPoints([]);
+    setDrawTargetProfile(null);
+  };
+
+  useEffect(() => {
+    if (startTerritoryDrawMode) {
+      beginTerritoryDrawing(solarParams.customOwnTimezone);
+      onTerritoryDrawModeStarted?.();
+    }
+  }, [startTerritoryDrawMode]);
+
   const dateDayKey = solarParams.referenceDate.toISOString().slice(0, 10);
 
   // Fetch official Google Time Zone for verification badge when latitude/longitude or calendar day changes
@@ -140,6 +270,11 @@ export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
     if (e.detail?.latLng) {
       const lat = Number(e.detail.latLng.lat.toFixed(4));
       const lng = Number(e.detail.latLng.lng.toFixed(4));
+
+      if (isDrawingTerritory) {
+        setDrawingPoints((prev) => [...prev, { lat, lng }]);
+        return;
+      }
 
       // Check if tapped near an existing NOAA observatory only to enrich label (without changing UTC!)
       const nearbyNoaa = NOAA_LOCATIONS.find(
@@ -232,6 +367,11 @@ export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
       );
     });
   }, [noaaSearchFilter, drawerRegion]);
+
+  const [mapZoom, setMapZoom] = useState<number>(4);
+
+  const handleZoomIn = () => setMapZoom((prev) => Math.min(20, prev + 1));
+  const handleZoomOut = () => setMapZoom((prev) => Math.max(1, prev - 1));
 
   const observerPos = { lat: solarParams.latitude, lng: solarParams.longitude };
   const subsolarPos = { lat: solarResults.subsolarLatitude, lng: solarResults.subsolarLongitude };
@@ -359,10 +499,35 @@ export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
               />
             </div>
 
+            {/* Floating Zoom In / Zoom Out Controls */}
+            <div className="absolute top-4 right-4 z-20 flex flex-col gap-1 bg-slate-950/90 border border-slate-800 rounded-xl p-1 shadow-2xl backdrop-blur-md">
+              <button
+                type="button"
+                onClick={handleZoomIn}
+                className="w-9 h-9 flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-300 font-extrabold text-lg transition-colors border border-slate-800 cursor-pointer shadow-sm"
+                title="Zoom de Perto (Aproximar)"
+              >
+                +
+              </button>
+              <button
+                type="button"
+                onClick={handleZoomOut}
+                className="w-9 h-9 flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-300 font-extrabold text-lg transition-colors border border-slate-800 cursor-pointer shadow-sm"
+                title="Zoom de Longe (Afastar)"
+              >
+                -
+              </button>
+            </div>
+
             <GoogleMapComponent
               style={{ width: '100%', height: '100%' }}
               center={observerPos}
-              zoom={4}
+              zoom={mapZoom}
+              onCameraChanged={(ev) => {
+                if (ev.detail && typeof ev.detail.zoom === 'number') {
+                  setMapZoom(ev.detail.zoom);
+                }
+              }}
               mapTypeId={mapType}
               mapId="DEMO_MAP_ID"
               internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
@@ -371,58 +536,86 @@ export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
               disableDefaultUI={false}
             >
               {/* Observer Marker */}
-              <AdvancedMarker position={observerPos} title={`Observador Solar: ${selectedPlaceName}`}>
-                <Pin background="#f59e0b" glyphColor="#0f172a" borderColor="#d97706" scale={1.25} />
-              </AdvancedMarker>
+              {(() => {
+                const markerScale = Math.max(0.65, Math.min(1.6, 0.45 + mapZoom * 0.15));
+                const subsolarScale = Math.max(0.7, Math.min(1.8, 0.5 + mapZoom * 0.18));
+                const noaaBadgeScale = Math.max(0.6, Math.min(1.4, 0.5 + mapZoom * 0.12));
 
-              {/* Subsolar Point Marker */}
-              <AdvancedMarker position={subsolarPos} title="Ponto Subsolar (Sol no Zênite 90° exato)">
-                <div className="relative flex items-center justify-center p-2 rounded-full bg-amber-400 shadow-xl border-2 border-white animate-pulse">
-                  <Sun className="w-5 h-5 text-slate-950" />
-                </div>
-              </AdvancedMarker>
+                return (
+                  <>
+                    <AdvancedMarker position={observerPos} title={`Observador Solar: ${selectedPlaceName}`}>
+                      <Pin background="#f59e0b" glyphColor="#0f172a" borderColor="#d97706" scale={markerScale} />
+                    </AdvancedMarker>
 
-              {/* 14 NOAA Observatory Markers on the Map */}
-              {showNoaaMarkers &&
-                NOAA_LOCATIONS.map((loc) => {
-                  const isSelected = selectedNoaaLocation?.id === loc.id;
-                  return (
-                    <AdvancedMarker
-                      key={loc.id}
-                      position={{ lat: loc.latitude, lng: loc.longitude }}
-                      title={`${loc.name} (${loc.timeZoneId}) - UTC${loc.standardTimezoneOffset >= 0 ? '+' : ''}${loc.standardTimezoneOffset}`}
-                      onClick={() => handleSelectNoaaLocation(loc)}
-                    >
+                    {/* Subsolar Point Marker */}
+                    <AdvancedMarker position={subsolarPos} title="Ponto Subsolar (Sol no Zênite 90° exato)">
                       <div
-                        className={`cursor-pointer transition-all flex items-center gap-1.5 px-2.5 py-1 rounded-full shadow-xl border text-xs font-bold ${
-                          isSelected
-                            ? 'bg-amber-400 text-slate-950 border-white ring-2 ring-amber-400/80 scale-110 z-30'
-                            : 'bg-slate-900/90 text-white border-slate-700 hover:border-amber-400 hover:scale-105'
-                        }`}
+                        className="relative flex items-center justify-center rounded-full bg-amber-400 shadow-xl border-2 border-white animate-pulse transition-transform"
+                        style={{
+                          padding: `${Math.max(4, Math.round(8 * subsolarScale))}px`,
+                        }}
                       >
-                        <span className="text-base">{loc.flagEmoji}</span>
-                        <span className="font-mono text-[11px] hidden sm:inline">
-                          {loc.name.split('/')[0].trim()}
-                        </span>
-                        <span
-                          className={`text-[9px] px-1.5 py-0.5 rounded font-mono ${
-                            isSelected ? 'bg-slate-950 text-amber-300' : 'bg-slate-800 text-amber-300'
-                          }`}
-                        >
-                          UTC{loc.standardTimezoneOffset >= 0 ? '+' : ''}
-                          {loc.standardTimezoneOffset}
-                        </span>
+                        <Sun
+                          style={{
+                            width: `${Math.max(14, Math.round(20 * subsolarScale))}px`,
+                            height: `${Math.max(14, Math.round(20 * subsolarScale))}px`,
+                          }}
+                          className="text-slate-950"
+                        />
                       </div>
                     </AdvancedMarker>
-                  );
-                })}
 
-              {/* Timezone 15° Swath Coverage Overlay */}
+                    {/* 14 NOAA Observatory Markers on the Map */}
+                    {showNoaaMarkers &&
+                      NOAA_LOCATIONS.map((loc) => {
+                        const isSelected = selectedNoaaLocation?.id === loc.id;
+                        return (
+                          <AdvancedMarker
+                            key={loc.id}
+                            position={{ lat: loc.latitude, lng: loc.longitude }}
+                            title={`${loc.name} (${loc.timeZoneId}) - UTC${loc.standardTimezoneOffset >= 0 ? '+' : ''}${loc.standardTimezoneOffset}`}
+                            onClick={() => handleSelectNoaaLocation(loc)}
+                          >
+                            <div
+                              style={{
+                                transform: `scale(${noaaBadgeScale})`,
+                                transformOrigin: 'center center',
+                              }}
+                              className={`cursor-pointer transition-transform flex items-center gap-1.5 px-2.5 py-1 rounded-full shadow-xl border text-xs font-bold ${
+                                isSelected
+                                  ? 'bg-amber-400 text-slate-950 border-white ring-2 ring-amber-400/80 z-30'
+                                  : 'bg-slate-900/90 text-white border-slate-700 hover:border-amber-400'
+                              }`}
+                            >
+                              <span className="text-base">{loc.flagEmoji}</span>
+                              <span className="font-mono text-[11px] hidden sm:inline">
+                                {loc.name.split('/')[0].trim()}
+                              </span>
+                              <span
+                                className={`text-[9px] px-1.5 py-0.5 rounded font-mono ${
+                                  isSelected ? 'bg-slate-950 text-amber-300' : 'bg-slate-800 text-amber-300'
+                                }`}
+                              >
+                                UTC{loc.standardTimezoneOffset >= 0 ? '+' : ''}
+                                {loc.standardTimezoneOffset}
+                              </span>
+                            </div>
+                          </AdvancedMarker>
+                        );
+                      })}
+                  </>
+                );
+              })()}
+
+              {/* Timezone 15° Swath + Custom Local Territory Overlay */}
               <TimezoneCoverageOverlay
                 coverage={activeCoverage}
                 visible={showCoverageSwath}
                 observerLat={solarParams.latitude}
                 observerLng={solarParams.longitude}
+                customCoverage={activeCustomCoverage}
+                drawingPoints={drawingPoints}
+                isDrawingTerritory={isDrawingTerritory}
               />
             </GoogleMapComponent>
           </APIProvider>
@@ -431,6 +624,62 @@ export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
             <div className="text-center p-6 space-y-3 max-w-md">
               <Globe className="w-10 h-10 text-amber-400 mx-auto animate-spin" />
               <p className="text-sm text-slate-300 font-semibold">Carregando Google Maps Platform...</p>
+            </div>
+          </div>
+        )}
+
+        {/* Interactive Territory Drawing HUD */}
+        {isDrawingTerritory && (
+          <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 w-[min(94vw,620px)] p-3 rounded-2xl bg-slate-950/95 border-2 border-rose-500 shadow-2xl backdrop-blur-xl text-xs font-mono space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded bg-rose-500 text-white font-extrabold animate-pulse">
+                  ✍️ DESENHANDO TERRITÓRIO
+                </span>
+                <span className="text-slate-200 font-bold">
+                  {drawingPoints.length} vértice(s) marcado(s)
+                </span>
+              </div>
+              <span className="text-[10px] text-amber-300">
+                Clique no mapa para traçar o contorno (meridiano 15° permanece visível)
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setDrawingPoints((prev) => prev.slice(0, -1))}
+                disabled={drawingPoints.length === 0}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-bold cursor-pointer"
+              >
+                ↩️ Desfazer Ponto
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawingPoints([])}
+                disabled={drawingPoints.length === 0}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-amber-300 font-bold cursor-pointer"
+              >
+                🧹 Limpar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsDrawingTerritory(false);
+                  setDrawingPoints([]);
+                  setDrawTargetProfile(null);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-300 hover:text-white font-bold cursor-pointer"
+              >
+                ❌ Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveDrawnTerritory}
+                disabled={drawingPoints.length < 3}
+                className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-extrabold cursor-pointer shadow"
+              >
+                ✅ Salvar Território ({drawingPoints.length}/3+ pts)
+              </button>
             </div>
           </div>
         )}
@@ -517,6 +766,13 @@ export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
                     type="button"
                     key={sys.id}
                     onClick={() => onUpdateParams({ timezoneSystemMode: sys.id })}
+                    onDoubleClick={() => {
+                      onUpdateParams({ timezoneSystemMode: sys.id });
+                      if (sys.id === 'custom_own') {
+                        setTimezoneModalTab('custom_own');
+                        setIsTimezoneModalOpen(true);
+                      }
+                    }}
                     title={sys.description}
                     className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium transition-all text-left flex flex-col cursor-pointer ${
                       isActive
@@ -577,9 +833,84 @@ export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
             </div>
           )}
 
+          {/* If Custom Own mode is active, display per-location status & saved locations */}
+          {solarParams.timezoneSystemMode === 'custom_own' && (
+            <div className="p-2.5 rounded-xl bg-amber-950/30 border border-amber-500/40 space-y-2 text-[11px] font-mono">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-amber-300 font-bold truncate">
+                    {customLocationMatch.matchedProfile
+                      ? `🛠️ ${customLocationMatch.matchedProfile.name} (${solarResults.historicalTimezoneInfo?.timezoneAbbrev || customLocationMatch.matchedProfile.initialAbbrev})`
+                      : `⚠️ Sem Fuso Próprio aqui · Fallback NOAA (${solarResults.historicalTimezoneInfo?.timezoneAbbrev || 'UTC'})`}
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate">
+                    {customLocationMatch.matchedProfile
+                      ? `📍 ${formatCoverageSummary(customLocationMatch.matchedProfile.coverage)}`
+                      : 'Crie ou edite um Fuso Próprio para este local no botão ao lado'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => beginTerritoryDrawing()}
+                    className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500 text-rose-200 hover:text-white border border-rose-500/50 font-bold text-[10px] cursor-pointer"
+                    title="Clicar no mapa para desenhar o território deste Fuso Próprio"
+                  >
+                    ✍️ Desenhar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTimezoneModalTab('custom_own');
+                      setIsTimezoneModalOpen(true);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10px] cursor-pointer"
+                  >
+                    ✏️ Editar / Novo
+                  </button>
+                </div>
+              </div>
+              {savedCustomProfiles.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-1.5 border-t border-amber-500/20 text-[9.5px]">
+                  {savedCustomProfiles.map((p) => {
+                    const isHere = customLocationMatch.matchedProfile?.id === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          saveCustomTimezoneProfile(p);
+                          onUpdateParams({
+                            timezoneSystemMode: 'custom_own',
+                            customOwnTimezone: p,
+                            ...(p.coverage && p.coverage.scopeType !== 'global'
+                              ? { latitude: p.coverage.centerLat, longitude: p.coverage.centerLon }
+                              : {}),
+                          });
+                        }}
+                        className={`px-1.5 py-0.5 rounded border cursor-pointer truncate max-w-[170px] ${
+                          isHere
+                            ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400 font-bold'
+                            : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-amber-400'
+                        }`}
+                        title={`Ir e aplicar: ${p.name} (${formatCoverageSummary(p.coverage)})`}
+                      >
+                        {isHere ? '✅ ' : '📍 '}
+                        {p.initialAbbrev} · {p.coverage?.locationName || p.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Button: Explorar / Mudar para Outro Fuso do Mundo */}
           <button
-            onClick={() => setIsTimezoneModalOpen(true)}
+            onClick={() => {
+              setTimezoneModalTab('systems');
+              setIsTimezoneModalOpen(true);
+            }}
             className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-amber-500/20 via-sky-500/20 to-indigo-500/20 border border-amber-500/40 hover:border-amber-400 text-amber-300 hover:text-white font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm"
           >
             <Globe className="w-4 h-4 text-amber-400" />
@@ -608,14 +939,23 @@ export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
                 UTC{Number(solarParams.civilTimezoneOffset.toFixed(2)) >= 0 ? '+' : ''}{Number(solarParams.civilTimezoneOffset.toFixed(2))} • {solarParams.timeZoneId || 'Auto'}
               </span>
             </div>
-            {(activeSystemMode === 'noaa_official' || Boolean(activeSystemMeta.ianaZoneOverride)) &&
+            {(activeSystemMode === 'noaa_official' ||
+              activeSystemMode === 'custom_own' ||
+              Boolean(activeSystemMeta.ianaZoneOverride)) &&
               (() => {
                 const targetTz =
-                  activeSystemMeta.ianaZoneOverride ||
-                  solarResults.historicalTimezoneInfo?.timeZoneId ||
-                  solarParams.timeZoneId ||
-                  '';
-                const nextDst = findNextDstTransition(targetTz, solarParams.referenceDate);
+                  activeSystemMode === 'custom_own'
+                    ? 'CustomOwn'
+                    : activeSystemMeta.ianaZoneOverride ||
+                      solarResults.historicalTimezoneInfo?.timeZoneId ||
+                      solarParams.timeZoneId ||
+                      '';
+                const nextDst = findNextDstTransition(
+                  targetTz,
+                  solarParams.referenceDate,
+                  solarParams.customOwnTimezone,
+                  { lat: solarParams.latitude, lon: solarParams.longitude }
+                );
                 if (!nextDst.hasTransition) return null;
                 return (
                   <div className="flex justify-between items-center pt-1 border-t border-slate-800/80 text-[10px]">
@@ -676,6 +1016,28 @@ export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
           <div className="p-2 rounded bg-slate-950/70 border border-slate-800/80 text-[11px] leading-relaxed text-slate-300">
             {activeCoverage.solarDeviationDescription}
           </div>
+
+          {activeSystemMode === 'custom_own' && (
+            <div className="p-2 rounded-xl bg-amber-950/35 border border-amber-500/40 text-[10.5px] font-mono space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-amber-300 font-bold">🛠️ Fuso Próprio + Meridiano 15°</span>
+                <button
+                  type="button"
+                  onClick={() => beginTerritoryDrawing()}
+                  className="px-2 py-0.5 rounded bg-rose-500/25 hover:bg-rose-500 text-rose-200 hover:text-white border border-rose-500/50 text-[9.5px] font-bold cursor-pointer"
+                >
+                  ✍️ Desenhar Território
+                </button>
+              </div>
+              <div className="text-slate-200">
+                {activeCustomCoverage
+                  ? activeCustomCoverage.enabled === false
+                    ? '⚪ Abrangência Opcional (desativada — fuso vale onde aplicado)'
+                    : `📍 ${formatCoverageSummary(activeCustomCoverage)}`
+                  : 'Nenhum Fuso Próprio cobrindo estas coordenadas (meridiano 15° padrão)'}
+              </div>
+            </div>
+          )}
 
           {selectedNoaaLocation && (
             <div className="pt-1 border-t border-slate-800 flex items-center justify-between">
@@ -970,6 +1332,8 @@ export const GoogleMapsSolarView: React.FC<GoogleMapsSolarViewProps> = ({
         solarResults={solarResults}
         onUpdateParams={onUpdateParams}
         locationName={selectedPlaceName}
+        initialTab={timezoneModalTab}
+        onOpenMapToDrawTerritory={(draftProfile) => beginTerritoryDrawing(draftProfile)}
       />
     </div>
   );

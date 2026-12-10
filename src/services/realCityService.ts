@@ -1,21 +1,32 @@
 import {
   RealCityBuilding,
   RealCityData,
+  RealCityElevationGrid,
+  RealCityGeoPoint,
+  RealCityPlaceLabel,
   RealCityPolygonFeature,
   RealCityRoad,
   RealCitySearchResult,
+  RealCityWaterway,
 } from '../types/solar';
 import { NOAA_LOCATIONS } from '../data/noaaLocations';
+import { pointInPolygon2D, REAL_CITY_RADIUS_KM } from './geoProjection';
 
 export const WORLD_CITY_PRESETS: RealCitySearchResult[] = [
-  // Brasil
+  // Brasil (incluindo pontos geográficos icônicos)
+  { name: 'Santos (Litoral)', displayName: 'Santos (Praia do Gonzaga, Jardim da Orla & Porto), SP, Brasil', lat: -23.9685, lng: -46.332, country: 'Brasil', region: 'Brasil' },
   { name: 'São Paulo', displayName: 'São Paulo, Brasil', lat: -23.5614, lng: -46.6559, country: 'Brasil', region: 'Brasil' },
   { name: 'Rio de Janeiro', displayName: 'Rio de Janeiro, Brasil', lat: -22.9068, lng: -43.1729, country: 'Brasil', region: 'Brasil' },
+  { name: 'Copacabana (Rio)', displayName: 'Praia de Copacabana, Rio de Janeiro, Brasil', lat: -22.9714, lng: -43.1823, country: 'Brasil', region: 'Brasil' },
+  { name: 'Pão de Açúcar (Urca)', displayName: 'Pão de Açúcar / Urca, Rio de Janeiro, Brasil', lat: -22.9492, lng: -43.1546, country: 'Brasil', region: 'Brasil' },
+  { name: 'Campos do Jordão', displayName: 'Campos do Jordão (Serra da Mantiqueira), SP, Brasil', lat: -22.7394, lng: -45.5914, country: 'Brasil', region: 'Brasil' },
+  { name: 'Gramado', displayName: 'Gramado (Serra Gaúcha), RS, Brasil', lat: -29.3746, lng: -50.8764, country: 'Brasil', region: 'Brasil' },
   { name: 'Brasília', displayName: 'Brasília, DF, Brasil', lat: -15.7938, lng: -47.8827, country: 'Brasil', region: 'Brasil' },
   { name: 'Salvador', displayName: 'Salvador, Bahia, Brasil', lat: -12.9714, lng: -38.5014, country: 'Brasil', region: 'Brasil' },
   { name: 'Recife', displayName: 'Recife, Pernambuco, Brasil', lat: -8.0476, lng: -34.8770, country: 'Brasil', region: 'Brasil' },
   { name: 'Fortaleza', displayName: 'Fortaleza, Ceará, Brasil', lat: -3.7319, lng: -38.5267, country: 'Brasil', region: 'Brasil' },
   { name: 'Manaus', displayName: 'Manaus, Amazonas, Brasil', lat: -3.1190, lng: -60.0217, country: 'Brasil', region: 'Brasil' },
+  { name: 'Rio Branco', displayName: 'Rio Branco, Acre, Brasil', lat: -9.9750, lng: -67.8243, country: 'Brasil', region: 'Brasil' },
   { name: 'Cuiabá', displayName: 'Cuiabá, Mato Grosso, Brasil', lat: -15.6014, lng: -56.0979, country: 'Brasil', region: 'Brasil' },
   { name: 'Campo Grande', displayName: 'Campo Grande, MS, Brasil', lat: -20.4697, lng: -54.6201, country: 'Brasil', region: 'Brasil' },
   { name: 'Belém', displayName: 'Belém, Pará, Brasil', lat: -1.4558, lng: -48.5044, country: 'Brasil', region: 'Brasil' },
@@ -24,11 +35,17 @@ export const WORLD_CITY_PRESETS: RealCitySearchResult[] = [
   { name: 'Curitiba', displayName: 'Curitiba, Paraná, Brasil', lat: -25.4284, lng: -49.2733, country: 'Brasil', region: 'Brasil' },
   { name: 'Porto Alegre', displayName: 'Porto Alegre, RS, Brasil', lat: -30.0346, lng: -51.2177, country: 'Brasil', region: 'Brasil' },
   { name: 'Fernando de Noronha', displayName: 'Fernando de Noronha, PE, Brasil', lat: -3.8549, lng: -32.4233, country: 'Brasil', region: 'Brasil' },
-  // Américas (indices 15..25 keep Nova York at 15 etc.? Wait: SolarDashboard HUD references indices 10, 11, 12, 13, 16, 17 - let's update HUD to lookup by name so it is never brittle!)
+  // Américas
   { name: 'Nova York', displayName: 'Manhattan, Nova York, EUA', lat: 40.758, lng: -73.9855, country: 'Estados Unidos', region: 'Américas' },
+  { name: 'San Francisco (Golden Gate)', displayName: 'San Francisco / Golden Gate, EUA', lat: 37.8078, lng: -122.4750, country: 'Estados Unidos', region: 'Américas' },
   { name: 'Miami', displayName: 'Miami Beach, Flórida, EUA', lat: 25.7617, lng: -80.1918, country: 'Estados Unidos', region: 'Américas' },
   { name: 'Los Angeles', displayName: 'Los Angeles, Califórnia, EUA', lat: 34.0522, lng: -118.2437, country: 'Estados Unidos', region: 'Américas' },
   { name: 'Toronto', displayName: 'Toronto, Canadá', lat: 43.6532, lng: -79.3832, country: 'Canadá', region: 'Américas' },
+  { name: 'Vancouver (BC)', displayName: 'Vancouver, Colúmbia Britânica, Canadá', lat: 49.2827, lng: -123.1207, country: 'Canadá', region: 'Américas' },
+  { name: 'Calgary (Alberta)', displayName: 'Calgary, Alberta, Canadá', lat: 51.0447, lng: -114.0719, country: 'Canadá', region: 'Américas' },
+  { name: 'Edmonton (Alberta)', displayName: 'Edmonton, Alberta, Canadá', lat: 53.5461, lng: -113.4938, country: 'Canadá', region: 'Américas' },
+  { name: 'Yellowknife (NWT)', displayName: 'Yellowknife, Territórios do Noroeste, Canadá', lat: 62.4540, lng: -114.3718, country: 'Canadá', region: 'Américas' },
+  { name: 'Winnipeg (Manitoba)', displayName: 'Winnipeg, Manitoba, Canadá', lat: 49.8951, lng: -97.1384, country: 'Canadá', region: 'Américas' },
   { name: 'Cidade do México', displayName: 'Cidade do México, México', lat: 19.4326, lng: -99.1332, country: 'México', region: 'Américas' },
   { name: 'Havana', displayName: 'Havana, Cuba', lat: 23.1365, lng: -82.3589, country: 'Cuba', region: 'Américas' },
   { name: 'Bogotá', displayName: 'Bogotá, Colômbia', lat: 4.7110, lng: -74.0721, country: 'Colômbia', region: 'Américas' },
@@ -37,10 +54,17 @@ export const WORLD_CITY_PRESETS: RealCitySearchResult[] = [
   { name: 'Buenos Aires', displayName: 'Buenos Aires, Argentina', lat: -34.6037, lng: -58.3816, country: 'Argentina', region: 'Américas' },
   { name: 'Ushuaia', displayName: 'Ushuaia, Terra do Fogo, Argentina', lat: -54.8019, lng: -68.3030, country: 'Argentina', region: 'Américas' },
   // Europa
-  { name: 'Londres', displayName: 'Londres, Reino Unido', lat: 51.5074, lng: -0.1278, country: 'Reino Unido', region: 'Europa' },
-  { name: 'Paris', displayName: 'Paris, França', lat: 48.8566, lng: 2.3522, country: 'França', region: 'Europa' },
+  { name: 'Serra da Estrela (Torre)', displayName: 'Serra da Estrela (Torre 1.993 m), Portugal', lat: 40.3219, lng: -7.6129, country: 'Portugal', region: 'Europa' },
   { name: 'Lisboa', displayName: 'Lisboa, Portugal', lat: 38.7223, lng: -9.1393, country: 'Portugal', region: 'Europa' },
+  { name: 'Londres (Westminster & Big Ben)', displayName: 'Big Ben (150 m SW da London Eye), Londres, Reino Unido', lat: 51.502371, lng: -0.121073, country: 'Reino Unido', region: 'Europa' },
+  { name: 'Londres', displayName: 'Londres (Trafalgar Square), Reino Unido', lat: 51.5074, lng: -0.1278, country: 'Reino Unido', region: 'Europa' },
+  { name: 'Paris', displayName: 'Paris, França', lat: 48.8566, lng: 2.3522, country: 'França', region: 'Europa' },
+  { name: 'Chamonix / Mont Blanc', displayName: 'Chamonix / Mont Blanc (Alpes), França', lat: 45.9237, lng: 6.8694, country: 'França', region: 'Europa' },
   { name: 'Madri', displayName: 'Madri, Espanha', lat: 40.4168, lng: -3.7038, country: 'Espanha', region: 'Europa' },
+  { name: 'Puerta del Sol (Madri)', displayName: 'Puerta del Sol, Real Casa de Correos & Tío Pepe, Madri, Espanha', lat: 40.4169, lng: -3.7038, country: 'Espanha', region: 'Europa' },
+  { name: 'Santiago de Compostela (Galiza)', displayName: 'Santiago de Compostela, Galiza, Espanha', lat: 42.8782, lng: -8.5448, country: 'Espanha', region: 'Europa' },
+  { name: 'Vigo (Galiza)', displayName: 'Vigo & Rias Baixas, Galiza, Espanha', lat: 42.2406, lng: -8.7207, country: 'Espanha', region: 'Europa' },
+  { name: 'A Coruña (Galiza)', displayName: 'A Coruña & Torre de Hércules, Galiza, Espanha', lat: 43.3623, lng: -8.4115, country: 'Espanha', region: 'Europa' },
   { name: 'Roma', displayName: 'Roma, Itália', lat: 41.9028, lng: 12.4964, country: 'Itália', region: 'Europa' },
   { name: 'Berlim', displayName: 'Berlim, Alemanha', lat: 52.5200, lng: 13.4050, country: 'Alemanha', region: 'Europa' },
   { name: 'Atenas', displayName: 'Atenas, Grécia', lat: 37.9838, lng: 23.7275, country: 'Grécia', region: 'Europa' },
@@ -127,14 +151,8 @@ function seededRand(seed: number): () => number {
   };
 }
 
-function normalizePolygonBuilding(
-  rawId: string,
-  pts: Array<[number, number]>,
-  height: number,
-  levels: number,
-  styleIdx: number,
-  name?: string
-): RealCityBuilding | null {
+export function normalizePolygonBuilding(raw: any, fallbackIdx = 0): RealCityBuilding | null {
+  const pts: Array<[number, number]> = raw?.polygon;
   if (!Array.isArray(pts) || pts.length < 3) return null;
 
   let minX = Infinity;
@@ -156,15 +174,29 @@ function normalizePolygonBuilding(
 
   const w = maxX - minX;
   const d = maxZ - minZ;
-  if (w < 2.2 || d < 2.2) return null;
+  if (w < 1.8 || d < 1.8) return null;
+
+  const rawId = String(raw.id || `b_${fallbackIdx}`);
+  const height = Math.max(4.0, Math.min(600, Number(raw.height) || 14));
+  const rawMinH = Number(raw.minHeight);
+  const minHeight =
+    Number.isFinite(rawMinH) && rawMinH > 0.4 && rawMinH < height - 1 ? rawMinH : undefined;
 
   return {
     id: rawId,
-    name: name || `Prédio ${rawId.replace(/^b_/, '').slice(0, 6)}`,
+    name: raw.name || `Edifício ${rawId.replace(/^b_/, '').slice(0, 6)}`,
     polygon: pts,
-    height: Math.max(5.5, Math.min(180, height)),
-    levels: Math.max(1, levels),
-    styleIdx,
+    height,
+    minHeight,
+    levels: Math.max(1, Number(raw.levels) || 4),
+    styleIdx: Number.isFinite(Number(raw.styleIdx)) ? Number(raw.styleIdx) : fallbackIdx % 4,
+    colorHex: Number.isFinite(Number(raw.colorHex)) ? Number(raw.colorHex) : undefined,
+    roofColorHex: Number.isFinite(Number(raw.roofColorHex)) ? Number(raw.roofColorHex) : undefined,
+    roofShape: raw.roofShape ? String(raw.roofShape) : undefined,
+    buildingKind: raw.buildingKind ? String(raw.buildingKind) : undefined,
+    material: raw.material ? String(raw.material) : undefined,
+    hasShopfront: Boolean(raw.hasShopfront) || undefined,
+    isLandmarkPart: Boolean(raw.isLandmarkPart),
     minX,
     maxX,
     minZ,
@@ -183,7 +215,15 @@ function isPointInsideBuilding(x: number, z: number, buildings: RealCityBuilding
       z >= b.minZ - margin &&
       z <= b.maxZ + margin
     ) {
-      return true;
+      if (b.polygon && b.polygon.length >= 3) {
+        if (pointInPolygon2D(x, z, b.polygon)) return true;
+        // Also check slight margin around centroid for tight alleys
+        if (Math.hypot(x - b.cx, z - b.cz) < Math.min(b.maxX - b.minX, b.maxZ - b.minZ) * 0.4 + margin) {
+          return true;
+        }
+      } else {
+        return true;
+      }
     }
   }
   return false;
@@ -193,26 +233,23 @@ function pickClearSpawnPoint(
   buildings: RealCityBuilding[],
   roads: RealCityRoad[]
 ): [number, number] {
-  // 1. Prefer points right near (0,0) if open
-  const candidates: Array<[number, number]> = [
-    [0, 6],
-    [0, -6],
-    [6, 0],
-    [-6, 0],
-    [12, 12],
-    [-12, 12],
-    [0, 0],
-  ];
+  const candidates: Array<[number, number]> = [];
 
-  // Add road midpoints near origin as ideal street spawn candidates
+  // Prefer actual street / plaza road points closest to exact target coordinate (0,0)
+  const nearRoadPts: Array<{ x: number; z: number; d: number }> = [];
   for (const r of roads) {
     for (let i = 0; i < r.points.length; i++) {
       const [rx, rz] = r.points[i];
-      if (Math.hypot(rx, rz) < 42) {
-        candidates.push([rx, rz]);
+      const d = Math.hypot(rx, rz);
+      if (d < 85) {
+        nearRoadPts.push({ x: rx, z: rz, d });
       }
     }
   }
+  nearRoadPts.sort((a, b) => a.d - b.d);
+  nearRoadPts.slice(0, 24).forEach((p) => candidates.push([p.x, p.z]));
+
+  candidates.push([0, 6], [0, -6], [6, 0], [-6, 0], [12, 12], [-12, 12], [0, 0]);
 
   for (const [cx, cz] of candidates) {
     if (!isPointInsideBuilding(cx, cz, buildings, 2.2)) {
@@ -220,8 +257,7 @@ function pickClearSpawnPoint(
     }
   }
 
-  // Spiral search for any open point
-  for (let r = 8; r <= 95; r += 6) {
+  for (let r = 8; r <= 120; r += 6) {
     for (let a = 0; a < 12; a++) {
       const ang = (a / 12) * Math.PI * 2;
       const sx = Math.cos(ang) * r;
@@ -232,7 +268,7 @@ function pickClearSpawnPoint(
     }
   }
 
-  return [0, 58];
+  return [0, 24];
 }
 
 export function haversineDistanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -280,291 +316,141 @@ export function generateAdaptedCityData(
   cityName?: string,
   country?: string
 ): RealCityData {
+  // Minimal offline fallback used ONLY when network/Overpass is completely unreachable
   const seedVal = Math.abs(lat * 137.3 + lng * 293.7) + 17.1;
   const rand = seededRand(seedVal);
-
-  const absLat = Math.abs(lat);
-  const isHighRiseMetro = Math.floor(seedVal) % 3 === 0 || absLat < 42;
-  const maxFloors = isHighRiseMetro ? 34 : 16;
-
   const buildings: RealCityBuilding[] = [];
   const roads: RealCityRoad[] = [];
   const parks: RealCityPolygonFeature[] = [];
   const waters: RealCityPolygonFeature[] = [];
 
-  // Expanded metropolitan highway & avenue grid spanning +/- 1,700 m (3.4 km across)
-  const majorCoords = [-1200, -840, -540, -300, -140, -60, 0, 60, 140, 300, 540, 840, 1200];
-  majorCoords.forEach((coord, idx) => {
-    const isExpressway = Math.abs(coord) >= 540 || coord === 0;
-    const roadWidth = coord === 0 ? 11.0 : isExpressway ? 9.5 : 7.0;
-    const kind = coord === 0 || Math.abs(coord) === 540 ? 'primary' : 'secondary';
+  [-360, -180, 0, 180, 360].forEach((coord, idx) => {
     roads.push({
-      id: `road_ns_${idx}`,
-      points: [
-        [coord, -1650],
-        [coord, 1650],
-      ],
-      width: roadWidth,
-      kind,
+      id: `fb_ns_${idx}`,
+      points: [[coord, -600], [coord, 600]],
+      width: coord === 0 ? 10 : 7,
+      kind: coord === 0 ? 'primary' : 'secondary',
     });
     roads.push({
-      id: `road_ew_${idx}`,
-      points: [
-        [-1650, coord],
-        [1650, coord],
-      ],
-      width: roadWidth,
-      kind,
+      id: `fb_ew_${idx}`,
+      points: [[-600, coord], [600, coord]],
+      width: coord === 0 ? 10 : 7,
+      kind: coord === 0 ? 'primary' : 'secondary',
     });
   });
-
-  // Wide diagonal metropolitan boulevards & outer ring expressways
-  roads.push({
-    id: 'road_diag_main',
-    points: [
-      [-1450, -920],
-      [-540, -340],
-      [0, 0],
-      [540, 340],
-      [1450, 920],
-    ],
-    width: 8.5,
-    kind: 'primary',
-  });
-  roads.push({
-    id: 'road_ring_outer',
-    points: [
-      [-1180, -1180],
-      [1180, -1180],
-      [1180, 1180],
-      [-1180, 1180],
-      [-1180, -1180],
-    ],
-    width: 10.5,
-    kind: 'trunk',
-  });
-
-  // Grand river / coastline channel seeded by coordinate
-  if (rand() > 0.25) {
-    const canalX = rand() > 0.5 ? 660 : -660;
-    waters.push({
-      id: 'water_metro_river',
-      polygon: [
-        [canalX - 55, -1700],
-        [canalX + 55, -1700],
-        [canalX + 85, 1700],
-        [canalX - 30, 1700],
-      ],
-    });
-  }
-
-  // Central Park + 4 Regional Urban Parks
-  const parkBoxes: Array<[number, number, number, number]> = [
-    [16, -48, 52, -14],
-    [-420, 220, -240, 390],
-    [220, -420, 410, -250],
-    [-420, -420, -250, -260],
-  ];
-  parkBoxes.forEach(([x1, z1, x2, z2], pIdx) => {
-    parks.push({
-      id: `park_metro_${pIdx}`,
-      polygon: [
-        [x1, z1],
-        [x2, z1],
-        [x2, z2],
-        [x1, z2],
-      ],
-    });
-  });
-
-  const blockNames = [
-    'Torre Horizonte',
-    'Edifício Central',
-    'Mirante Solar',
-    'Residencial Plaza',
-    'Centro Executivo',
-    'Edifício Atlântico',
-    'Torre do Parque',
-    'Palácio Metropolitano',
-    'Edifício Meridiano',
-    'Complexo Aurora',
-    'Distrito Corporativo',
-    'Panorama Sky',
-  ];
 
   let bCount = 0;
-  // Dense downtown core (-180..180) + sprawling metropolitan districts (-1080..1080)
-  for (let bx = -1050; bx <= 1050; bx += 60) {
-    for (let bz = -1050; bz <= 1050; bz += 60) {
-      const distHub = Math.hypot(bx, bz);
-      if (distHub > 1120) continue;
-
-      const isDowntown = distHub < 195;
-      // Thin out outer districts selectively so performance stays silky (~550 buildings total)
-      if (!isDowntown && rand() < (distHub < 520 ? 0.56 : 0.72)) continue;
-
-      // Avoid covering major parks or river
-      if (Math.abs(bx - 34) < 28 && Math.abs(bz + 31) < 28) continue;
-      if (waters.some((w) => bx > w.polygon[0][0] - 24 && bx < w.polygon[1][0] + 24)) continue;
-
-      const offsets = isDowntown
-        ? [
-            [-14, -14],
-            [14, -14],
-            [-14, 14],
-            [14, 14],
-          ]
-        : [[(rand() - 0.5) * 14, (rand() - 0.5) * 14]];
-
-      for (const [ox, oz] of offsets) {
-        const cx = bx + ox;
-        const cz = bz + oz;
-        if (Math.hypot(cx, cz) < 12) continue;
-
-        const scaleMult = isDowntown ? 1.0 : 1.55 + rand() * 0.9;
-        const w = (8.0 + rand() * 5.8) * scaleMult;
-        const d = (8.0 + rand() * 5.8) * scaleMult;
-        const distCenter = Math.hypot(cx, cz);
-        const centerBoost = Math.max(0.28, 1.25 - distCenter / 920);
-        const levels = Math.max(2, Math.round((3 + rand() * maxFloors) * centerBoost));
-        const height = Number((levels * 3.4 + rand() * 4.5).toFixed(1));
-
-        const hw = w / 2;
-        const hd = d / 2;
-        const poly: Array<[number, number]> = [
-          [cx - hw, cz - hd],
-          [cx + hw, cz - hd],
-          [cx + hw, cz + hd],
-          [cx - hw, cz + hd],
-        ];
-
-        const label = `${blockNames[bCount % blockNames.length]} ${bCount + 1}`;
-        const normalized = normalizePolygonBuilding(
-          `b_ad_${bCount}`,
-          poly,
+  for (let bx = -240; bx <= 240; bx += 60) {
+    for (let bz = -240; bz <= 240; bz += 60) {
+      if (Math.hypot(bx, bz) < 28 || rand() < 0.35) continue;
+      const w = 14 + rand() * 10;
+      const d = 14 + rand() * 10;
+      const height = Number((10 + rand() * 34).toFixed(1));
+      const norm = normalizePolygonBuilding(
+        {
+          id: `b_fb_${bCount}`,
+          polygon: [
+            [bx - w / 2, bz - d / 2],
+            [bx + w / 2, bz - d / 2],
+            [bx + w / 2, bz + d / 2],
+            [bx - w / 2, bz + d / 2],
+          ],
           height,
-          levels,
-          Math.floor(rand() * 4),
-          label
-        );
-        if (normalized) {
-          buildings.push(normalized);
-          bCount++;
-        }
+          levels: Math.max(2, Math.round(height / 3.4)),
+          styleIdx: bCount % 4,
+          name: `Edifício ${bCount + 1}`,
+        },
+        bCount
+      );
+      if (norm) {
+        buildings.push(norm);
+        bCount++;
       }
     }
   }
 
-  const labelCity = cityName || `Lat ${lat.toFixed(2)}°, Lon ${lng.toFixed(2)}°`;
   return {
-    cityName: labelCity,
+    cityName: cityName || `Lat ${lat.toFixed(2)}°, Lon ${lng.toFixed(2)}°`,
     country: country || 'Mundo',
     latitude: lat,
     longitude: lng,
+    radiusKm: REAL_CITY_RADIUS_KM,
     source: 'adapted',
     buildings,
     roads,
     parks,
     waters,
-    spawnPoint: [0, 8.5],
+    spawnPoint: [0, 8],
   };
 }
 
-function extendOsmCityWithMetropolis(city: RealCityData): RealCityData {
-  // Keep genuine OSM downtown untouched and seamlessly extend outer metropolitan grid (~2.8 km across)
-  const rand = seededRand(Math.abs(city.latitude * 97.1 + city.longitude * 193.3) + 5.7);
-  let maxOsmR = 120;
-  city.buildings.forEach((b) => {
-    const d = Math.hypot(b.cx, b.cz);
-    if (d > maxOsmR) maxOsmR = d;
-  });
-  const innerClearR = Math.min(820, Math.max(260, maxOsmR + 45));
+function filterValidRoads(raw: any): RealCityRoad[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((r: any) => Array.isArray(r?.points) && r.points.length >= 2);
+}
 
-  const extraRoads: RealCityRoad[] = [
-    {
-      id: 'ext_ring_metro',
-      points: [
-        [-1150, -1150],
-        [1150, -1150],
-        [1150, 1150],
-        [-1150, 1150],
-        [-1150, -1150],
-      ],
-      width: 10.0,
-      kind: 'trunk',
-    },
-    {
-      id: 'ext_hwy_ew_n',
-      points: [
-        [-1650, -760],
-        [1650, -760],
-      ],
-      width: 9.0,
-      kind: 'primary',
-    },
-    {
-      id: 'ext_hwy_ew_s',
-      points: [
-        [-1650, 760],
-        [1650, 760],
-      ],
-      width: 9.0,
-      kind: 'primary',
-    },
-    {
-      id: 'ext_hwy_ns_w',
-      points: [
-        [-760, -1650],
-        [-760, 1650],
-      ],
-      width: 9.0,
-      kind: 'primary',
-    },
-    {
-      id: 'ext_hwy_ns_e',
-      points: [
-        [760, -1650],
-        [760, 1650],
-      ],
-      width: 9.0,
-      kind: 'primary',
-    },
-  ];
+function filterValidPolygons(raw: any): RealCityPolygonFeature[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((p: any) => Array.isArray(p?.polygon) && p.polygon.length >= 3);
+}
 
-  const extraBuildings: RealCityBuilding[] = [];
-  let idx = 0;
-  for (let gx = -1260; gx <= 1260; gx += 105) {
-    for (let gz = -1260; gz <= 1260; gz += 105) {
-      const dist = Math.hypot(gx, gz);
-      if (dist < innerClearR || dist > 1380) continue;
-      if (rand() < 0.36) continue;
+function filterValidWaterways(raw: any): RealCityWaterway[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((w: any) => Array.isArray(w?.points) && w.points.length >= 2);
+}
 
-      const w = 16 + rand() * 14;
-      const d = 16 + rand() * 14;
-      const levels = Math.max(3, Math.round(4 + rand() * 18 * Math.max(0.35, 1.2 - dist / 1450)));
-      const height = Number((levels * 3.4 + rand() * 3).toFixed(1));
-      const norm = normalizePolygonBuilding(
-        `b_ext_${idx++}`,
-        [
-          [gx - w / 2, gz - d / 2],
-          [gx + w / 2, gz - d / 2],
-          [gx + w / 2, gz + d / 2],
-          [gx - w / 2, gz + d / 2],
-        ],
-        height,
-        levels,
-        Math.floor(rand() * 4),
-        `Distrito Metropolitano ${idx}`
-      );
-      if (norm) extraBuildings.push(norm);
-    }
+function filterValidPointPairs(raw: any): Array<[number, number]> {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (p: any) => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))
+  );
+}
+
+export interface RealCityChunkData {
+  buildings: RealCityBuilding[];
+  roads: RealCityRoad[];
+  railways: RealCityRoad[];
+  parks: RealCityPolygonFeature[];
+  forests: RealCityPolygonFeature[];
+  pitches: RealCityPolygonFeature[];
+  waters: RealCityPolygonFeature[];
+  waterways: RealCityWaterway[];
+  beaches: RealCityPolygonFeature[];
+}
+
+export async function fetchRealCityChunk(
+  originLat: number,
+  originLng: number,
+  chunkLat: number,
+  chunkLng: number,
+  signal?: AbortSignal
+): Promise<RealCityChunkData | null> {
+  try {
+    const res = await fetch(
+      `/api/real-city-chunk?originLat=${encodeURIComponent(originLat)}&originLng=${encodeURIComponent(originLng)}&chunkLat=${encodeURIComponent(chunkLat)}&chunkLng=${encodeURIComponent(chunkLng)}`,
+      { signal: signal || AbortSignal.timeout(11000) }
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    const buildings: RealCityBuilding[] = [];
+    (Array.isArray(json?.buildings) ? json.buildings : []).forEach((b: any, i: number) => {
+      const norm = normalizePolygonBuilding(b, i);
+      if (norm) buildings.push(norm);
+    });
+    return {
+      buildings,
+      roads: filterValidRoads(json?.roads),
+      railways: filterValidRoads(json?.railways),
+      parks: filterValidPolygons(json?.parks),
+      forests: filterValidPolygons(json?.forests),
+      pitches: filterValidPolygons(json?.pitches),
+      waters: filterValidPolygons(json?.waters),
+      waterways: filterValidWaterways(json?.waterways),
+      beaches: filterValidPolygons(json?.beaches),
+    };
+  } catch {
+    return null;
   }
-
-  return {
-    ...city,
-    buildings: [...city.buildings, ...extraBuildings],
-    roads: [...city.roads, ...extraRoads],
-  };
 }
 
 export async function fetchRealCityData(
@@ -573,59 +459,132 @@ export async function fetchRealCityData(
   cityName?: string,
   country?: string
 ): Promise<RealCityData> {
+  let elevationGrid: RealCityElevationGrid | undefined;
+  let outerElevationGrid: RealCityElevationGrid | undefined;
+  let beaches: RealCityPolygonFeature[] = [];
+  let geoPoints: RealCityGeoPoint[] = [];
+
   try {
     const res = await fetch(`/api/real-city?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`, {
-      signal: AbortSignal.timeout(8500),
+      signal: AbortSignal.timeout(16000),
     });
     if (res.ok) {
       const json = await res.json();
       const rawBuildings = Array.isArray(json?.buildings) ? json.buildings : [];
-      const rawRoads = Array.isArray(json?.roads) ? json.roads : [];
-      const rawParks = Array.isArray(json?.parks) ? json.parks : [];
-      const rawWaters = Array.isArray(json?.waters) ? json.waters : [];
+      if (json?.elevationGrid && Array.isArray(json.elevationGrid.values)) {
+        elevationGrid = json.elevationGrid as RealCityElevationGrid;
+      }
+      if (json?.outerElevationGrid && Array.isArray(json.outerElevationGrid.values)) {
+        outerElevationGrid = json.outerElevationGrid as RealCityElevationGrid;
+      }
 
       const buildings: RealCityBuilding[] = [];
       rawBuildings.forEach((b: any, idx: number) => {
-        const norm = normalizePolygonBuilding(
-          String(b.id || `b_${idx}`),
-          b.polygon,
-          Number(b.height) || 14,
-          Number(b.levels) || 4,
-          Number(b.styleIdx) || idx % 4,
-          b.name || `Edifício ${idx + 1}`
-        );
+        const norm = normalizePolygonBuilding(b, idx);
         if (norm) buildings.push(norm);
       });
 
-      const roads: RealCityRoad[] = rawRoads.filter(
-        (r: any) => Array.isArray(r.points) && r.points.length >= 2
+      const roads = filterValidRoads(json?.roads);
+      const railways = filterValidRoads(json?.railways);
+      const parks = filterValidPolygons(json?.parks);
+      const forests = filterValidPolygons(json?.forests);
+      const pitches = filterValidPolygons(json?.pitches);
+      const plazas = filterValidPolygons(json?.plazas);
+      const marinas = filterValidPolygons(json?.marinas);
+      const ports = filterValidPolygons(json?.ports);
+      const piers = filterValidRoads(json?.piers);
+      const waters = filterValidPolygons(json?.waters);
+      const waterways = filterValidWaterways(json?.waterways);
+      const coastlines = filterValidRoads(json?.coastlines);
+      beaches = filterValidPolygons(json?.beaches);
+      const trees = filterValidPointPairs(json?.trees);
+      const trafficSignals = filterValidPointPairs(json?.trafficSignals);
+      const busStops = filterValidPointPairs(json?.busStops);
+      geoPoints = (Array.isArray(json?.geoPoints) ? json.geoPoints : []).filter(
+        (g: any) => Number.isFinite(g?.x) && Number.isFinite(g?.z)
       );
-      const parks: RealCityPolygonFeature[] = rawParks.filter(
-        (p: any) => Array.isArray(p.polygon) && p.polygon.length >= 3
-      );
-      const waters: RealCityPolygonFeature[] = rawWaters.filter(
-        (w: any) => Array.isArray(w.polygon) && w.polygon.length >= 3
+      const places: RealCityPlaceLabel[] = (Array.isArray(json?.places) ? json.places : []).filter(
+        (p: any) => Number.isFinite(p?.x) && Number.isFinite(p?.z) && p?.name
       );
 
-      if (buildings.length >= 3 || roads.length >= 2) {
+      const rawReg = json?.regional;
+      const regLandmarks: RealCityBuilding[] = [];
+      if (Array.isArray(rawReg?.landmarks)) {
+        rawReg.landmarks.forEach((b: any, idx: number) => {
+          const norm = normalizePolygonBuilding(b, idx);
+          if (norm) regLandmarks.push(norm);
+        });
+      }
+      const regional = rawReg
+        ? {
+            radiusKm: Number(rawReg.radiusKm) || REAL_CITY_RADIUS_KM,
+            roads: filterValidRoads(rawReg.roads),
+            railways: filterValidRoads(rawReg.railways),
+            waterways: filterValidWaterways(rawReg.waterways),
+            coastlines: filterValidRoads(rawReg.coastlines),
+            waters: filterValidPolygons(rawReg.waters),
+            landmarks: regLandmarks,
+            places: (Array.isArray(rawReg.places) ? rawReg.places : []).filter(
+              (p: any) => Number.isFinite(p?.x) && Number.isFinite(p?.z) && p?.name
+            ),
+            outerElevationGrid: rawReg.outerElevationGrid || outerElevationGrid,
+          }
+        : undefined;
+
+      const hasAnyRealFeature =
+        json?.source === 'osm' ||
+        buildings.length >= 1 ||
+        roads.length >= 1 ||
+        waterways.length >= 1 ||
+        coastlines.length >= 1 ||
+        (regional?.roads.length ?? 0) >= 1 ||
+        (regional?.places.length ?? 0) >= 1;
+
+      if (hasAnyRealFeature) {
         const spawnPoint = pickClearSpawnPoint(buildings, roads);
-        return extendOsmCityWithMetropolis({
+        return {
           cityName: cityName || `Lat ${lat.toFixed(2)}°, Lon ${lng.toFixed(2)}°`,
           country: country || 'Mundo',
           latitude: lat,
           longitude: lng,
+          radiusKm: Number(json?.radiusKm) || REAL_CITY_RADIUS_KM,
           source: 'osm',
           buildings,
           roads,
+          railways,
           parks,
+          forests,
+          pitches,
+          plazas,
+          marinas,
+          ports,
+          piers,
           waters,
+          waterways,
+          coastlines,
+          beaches,
+          trees,
+          trafficSignals,
+          busStops,
+          geoPoints,
+          places,
+          elevationGrid,
+          outerElevationGrid,
+          regional,
           spawnPoint,
-        });
+        };
       }
     }
   } catch {
-    // Fallback cleanly below
+    // Fallback cleanly below if offline
   }
 
-  return generateAdaptedCityData(lat, lng, cityName, country);
+  const adapted = generateAdaptedCityData(lat, lng, cityName, country);
+  return {
+    ...adapted,
+    beaches: beaches.length > 0 ? beaches : undefined,
+    geoPoints: geoPoints.length > 0 ? geoPoints : undefined,
+    elevationGrid,
+    outerElevationGrid,
+  };
 }

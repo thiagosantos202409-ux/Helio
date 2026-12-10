@@ -13,7 +13,7 @@ import {
   Calendar,
   Volume2,
 } from 'lucide-react';
-import { SolarInputParameters, SolarCalculationResult, TimezoneSystemMode, NOAALocation } from '../types/solar';
+import { SolarInputParameters, SolarCalculationResult, TimezoneSystemMode, NOAALocation, CustomOwnTimezoneProfile } from '../types/solar';
 import { NOAA_LOCATIONS } from '../data/noaaLocations';
 import {
   COMPUTER_TIMEZONES,
@@ -31,6 +31,7 @@ import {
   getNatoZoneDetails,
 } from '../data/timezoneSystems';
 import { getTimezonePronunciation, speakTimezonePronunciation } from '../data/timezonePronunciations';
+import { CustomTimezoneEditorPanel } from './CustomTimezoneModal';
 
 interface TimezoneChangeModalProps {
   isOpen: boolean;
@@ -39,7 +40,8 @@ interface TimezoneChangeModalProps {
   solarResults: SolarCalculationResult;
   onUpdateParams: (newParams: Partial<SolarInputParameters>) => void;
   locationName?: string;
-  initialTab?: 'systems' | 'same_utc' | 'all_zones' | 'manual';
+  initialTab?: 'systems' | 'same_utc' | 'all_zones' | 'manual' | 'custom_own';
+  onOpenMapToDrawTerritory?: (profile: CustomOwnTimezoneProfile) => void;
 }
 
 export const TimezoneChangeModal: React.FC<TimezoneChangeModalProps> = ({
@@ -50,8 +52,9 @@ export const TimezoneChangeModal: React.FC<TimezoneChangeModalProps> = ({
   onUpdateParams,
   locationName = 'Local Atual',
   initialTab = 'systems',
+  onOpenMapToDrawTerritory,
 }) => {
-  const [activeTab, setActiveTab] = useState<'systems' | 'same_utc' | 'all_zones' | 'manual'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'systems' | 'same_utc' | 'all_zones' | 'manual' | 'custom_own'>(initialTab);
   const [systemCategoryFilter, setSystemCategoryFilter] = useState<'all' | TimezoneSystemCategory>('all');
   const [systemSearchFilter, setSystemSearchFilter] = useState('');
   const [sameUtcFilter, setSameUtcFilter] = useState<string>('-5');
@@ -243,7 +246,9 @@ export const TimezoneChangeModal: React.FC<TimezoneChangeModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="pointer-events-auto relative w-full max-w-2xl bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+        className={`pointer-events-auto relative w-full ${
+          activeTab === 'custom_own' ? 'max-w-4xl' : 'max-w-2xl'
+        } bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] transition-all`}
       >
         {/* Header */}
         <div className="p-4 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between">
@@ -341,6 +346,17 @@ export const TimezoneChangeModal: React.FC<TimezoneChangeModalProps> = ({
           >
             4. Manual (+/-)
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('custom_own')}
+            className={`px-2.5 py-2 border-b-2 font-bold transition-colors cursor-pointer ${
+              activeTab === 'custom_own'
+                ? 'border-amber-400 text-amber-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            5. 🛠️ Fuso Próprio (Tabela)
+          </button>
         </div>
 
         {/* Body Content */}
@@ -402,6 +418,10 @@ export const TimezoneChangeModal: React.FC<TimezoneChangeModalProps> = ({
                       onClick={() => {
                         handleSelectSystem(sys.id);
                         if (sys.id === 'manual_custom') setActiveTab('manual');
+                      }}
+                      onDoubleClick={() => {
+                        handleSelectSystem(sys.id);
+                        if (sys.id === 'custom_own') setActiveTab('custom_own');
                       }}
                       className={`w-full text-left p-3 rounded-xl border transition-all cursor-pointer flex items-start gap-3 ${
                         isActive
@@ -476,6 +496,21 @@ export const TimezoneChangeModal: React.FC<TimezoneChangeModalProps> = ({
                               Hora Solar Verdadeira: <strong className="text-emerald-400">{solarResults.lstLocalFormatted}</strong>
                             </span>
                           )}
+                          {sys.id === 'custom_own' && (() => {
+                            const nextCustom = findNextDstTransition('CustomOwn', solarParams.referenceDate, solarParams.customOwnTimezone);
+                            return (
+                              <>
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 font-bold">
+                                  Clique 2x neste item para abrir a Tabela Sazonal &amp; Mudanças
+                                </span>
+                                {nextCustom.hasTransition && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300">
+                                    Próx. Mudança: {nextCustom.transitionLocalDateFormatted} {nextCustom.transitionLocalTimeFormatted} ({nextCustom.directionLabel})
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
                     </button>
@@ -502,8 +537,9 @@ export const TimezoneChangeModal: React.FC<TimezoneChangeModalProps> = ({
                 {/* UTC Offset Bucket Filter */}
                 <div className="flex flex-wrap gap-1 text-[10px] font-mono">
                   {[
-                    { id: '-5', label: 'UTC-5 (Cuba 🇨🇺 / NY / Cancún / Haiti / Col)' },
-                    { id: '-6', label: 'UTC-6 (Chicago / México / Ilha de Páscoa Sul)' },
+                    { id: '-7', label: 'UTC-7 (Vancouver BC 🇨🇦 / Denver / Phoenix)' },
+                    { id: '-6', label: 'UTC-6 (Alberta & NWT 🇨🇦 / Chicago / México)' },
+                    { id: '-5', label: 'UTC-5 (Rio Branco 🇧🇷 / Manitoba 🇨🇦 / Cuba 🇨🇺 / NY / Cancún)' },
                     { id: '-4', label: 'UTC-4 (Manaus / Cuiabá / Campo Grande / Chile Sul)' },
                     { id: '-3', label: 'UTC-3 (Brasília / Recife / Salvador / Belém / Arg)' },
                     { id: '0', label: 'UTC+0 (Londres / Lisboa / Marrocos Ramadã / Islândia)' },
@@ -1098,6 +1134,31 @@ export const TimezoneChangeModal: React.FC<TimezoneChangeModalProps> = ({
                 </div>
               </div>
             </div>
+          )}
+
+          {/* TAB 5: FUSO HORÁRIO PRÓPRIO (TABELA SAZONAL & MUDANÇAS POR LOCAL) */}
+          {activeTab === 'custom_own' && (
+            <CustomTimezoneEditorPanel
+              initialProfile={solarParams.customOwnTimezone}
+              referenceDate={solarParams.referenceDate}
+              latitude={solarParams.latitude}
+              longitude={solarParams.longitude}
+              currentPlaceName={locationName}
+              currentOffsetHours={
+                solarResults.historicalTimezoneInfo?.offsetHours ?? solarParams.civilTimezoneOffset
+              }
+              currentAbbrev={solarResults.historicalTimezoneInfo?.timezoneAbbrev || 'UTC'}
+              onApplyProfile={(profile, jumpToDate, jumpCoords) =>
+                onUpdateParams({
+                  timezoneSystemMode: 'custom_own',
+                  customOwnTimezone: profile,
+                  ...(jumpToDate ? { referenceDate: jumpToDate } : {}),
+                  ...(jumpCoords ? { latitude: jumpCoords.lat, longitude: jumpCoords.lon } : {}),
+                })
+              }
+              onOpenMapToDrawTerritory={onOpenMapToDrawTerritory}
+              compact
+            />
           )}
 
           {/* Real-time Impact Summary */}

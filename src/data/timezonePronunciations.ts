@@ -198,6 +198,24 @@ const PRONUNCIATION_BY_ABBREV: Record<string, PronEntry> = {
     localOriginalName: 'Pacific Daylight Time',
     pronunciationGuide: '«Pê-Dê-Tê» · «Pacífic Dêilait Táim»',
   },
+  PT: {
+    abbrev: 'PT',
+    fullNamePt: 'Horário Permanente do Pacífico (Colúmbia Britânica)',
+    localOriginalName: 'Pacific Time (Year-Round UTC-7)',
+    pronunciationGuide: '«Pê-Tê» · «Pacífic Táim» (UTC-7 Fixo desde Nov/2026)',
+  },
+  MT: {
+    abbrev: 'MT',
+    fullNamePt: 'Horário Permanente das Montanhas (Alberta / NWT)',
+    localOriginalName: 'Mountain Time (Year-Round UTC-6)',
+    pronunciationGuide: '«Éme-Tê» · «Máunten Táim» (UTC-6 Fixo desde Nov/2026)',
+  },
+  CT: {
+    abbrev: 'CT',
+    fullNamePt: 'Horário Permanente Central (Manitoba / NW Ontário)',
+    localOriginalName: 'Central Time (Year-Round UTC-5)',
+    pronunciationGuide: '«Cê-Tê» · «Sêntral Táim» (UTC-5 Fixo desde Nov/2026)',
+  },
   AKST: {
     abbrev: 'AKST',
     fullNamePt: 'Horário Padrão do Alasca',
@@ -562,6 +580,9 @@ export function resolveRegionalTimezoneAbbrev(
   offsetHours: number,
   rawIntlAbbrev?: string
 ): string {
+  if (timeZoneId === 'CustomOwn' || timeZoneId.startsWith('CustomOwn/')) {
+    return rawIntlAbbrev || 'PROPRIO';
+  }
   // Brasil — Horário de Brasília (BRT / BRST)
   if (
     timeZoneId === 'America/Sao_Paulo' ||
@@ -607,6 +628,11 @@ export function resolveRegionalTimezoneAbbrev(
     return 'FNT';
   }
 
+  // Canadá — Horários Permanentes adotados em Novembro de 2026 (PT, MT, CT)
+  if (rawIntlAbbrev === 'PT' || rawIntlAbbrev === 'MT' || rawIntlAbbrev === 'CT') {
+    return rawIntlAbbrev;
+  }
+
   // Cuba / Havana
   if (timeZoneId === 'America/Havana' || timeZoneId === 'Cuba') {
     return Math.abs(offsetHours - -4) < 0.05 ? 'CDT' : 'CST';
@@ -637,10 +663,35 @@ export function resolveRegionalTimezoneAbbrev(
   if (timeZoneId === 'Africa/Casablanca') {
     return Math.abs(offsetHours) < 0.05 ? 'WET' : 'WEST';
   }
-  if (timeZoneId === 'Europe/Paris' || timeZoneId === 'Europe/Berlin' || timeZoneId === 'Europe/Madrid' || timeZoneId === 'Europe/Rome') {
+  if (
+    timeZoneId === 'Europe/Paris' ||
+    timeZoneId === 'Europe/Berlin' ||
+    timeZoneId === 'Europe/Madrid' ||
+    timeZoneId === 'Europe/Rome' ||
+    timeZoneId === 'Europe/Amsterdam' ||
+    timeZoneId === 'Europe/Brussels' ||
+    timeZoneId === 'Europe/Vienna' ||
+    timeZoneId === 'Europe/Zurich' ||
+    timeZoneId === 'Europe/Warsaw' ||
+    timeZoneId === 'Europe/Prague' ||
+    timeZoneId === 'Europe/Stockholm' ||
+    timeZoneId === 'Europe/Oslo' ||
+    timeZoneId === 'Europe/Copenhagen' ||
+    timeZoneId === 'Europe/Budapest' ||
+    timeZoneId === 'Europe/Belgrade'
+  ) {
     return Math.abs(offsetHours - 2) < 0.05 ? 'CEST' : 'CET';
   }
-  if (timeZoneId === 'Europe/Athens' || timeZoneId === 'Africa/Cairo' || timeZoneId === 'Asia/Beirut') {
+  if (
+    timeZoneId === 'Europe/Athens' ||
+    timeZoneId === 'Europe/Bucharest' ||
+    timeZoneId === 'Europe/Helsinki' ||
+    timeZoneId === 'Europe/Sofia' ||
+    timeZoneId === 'Europe/Kyiv' ||
+    timeZoneId === 'Europe/Kiev' ||
+    timeZoneId === 'Africa/Cairo' ||
+    timeZoneId === 'Asia/Beirut'
+  ) {
     return Math.abs(offsetHours - 3) < 0.05 ? 'EEST' : 'EET';
   }
   if (timeZoneId === 'Asia/Jerusalem' || timeZoneId === 'Israel') {
@@ -747,17 +798,18 @@ export function getTimezonePronunciation(
     };
   }
 
+  const isCustomOwn = timeZoneId === 'CustomOwn' || timeZoneId.startsWith('CustomOwn/');
   // Fallback inteligente usando Intl.DateTimeFormat('pt-BR', { timeZoneName: 'long' }) + soletração PT-BR
-  const intlLongPt = timeZoneId ? getIntlLongNamePt(timeZoneId, refDate) : '';
-  const spelled = /^[A-Za-z]{2,6}$/.test(cleanAbbrev)
+  const intlLongPt = !isCustomOwn && timeZoneId ? getIntlLongNamePt(timeZoneId, refDate) : '';
+  const spelled = /^[A-Za-z]{2,12}$/.test(cleanAbbrev)
     ? `«${spellAcronymPt(cleanAbbrev)}»`
     : cleanAbbrev;
-  const fullNamePt = intlLongPt || `Fuso ${cleanAbbrev}`;
+  const fullNamePt = isCustomOwn ? `Fuso Horário Próprio (${cleanAbbrev})` : intlLongPt || `Fuso ${cleanAbbrev}`;
 
   return {
     abbrev: cleanAbbrev,
     fullNamePt,
-    localOriginalName: timeZoneId || cleanAbbrev,
+    localOriginalName: isCustomOwn ? 'Fuso Horário Próprio' : timeZoneId || cleanAbbrev,
     pronunciationGuide: `${spelled} · ${fullNamePt}`,
     speechText: `${spelled.replace(/[«»-]/g, ' ')}, ${fullNamePt}`,
   };

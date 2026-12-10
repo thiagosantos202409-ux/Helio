@@ -252,7 +252,8 @@ export const PlaceSearchControl: React.FC<PlaceSearchControlProps> = ({
   const worldCities = [
     { name: 'Tóquio 🇯🇵', lat: 35.6762, lng: 139.6503 },
     { name: 'São Paulo 🇧🇷', lat: -23.5505, lng: -46.6333 },
-    { name: 'Londres 🇬🇧', lat: 51.5074, lng: -0.1278 },
+    { name: 'Rio Branco 🇧🇷', lat: -9.9750, lng: -67.8243 },
+    { name: 'Londres 🇬🇧', lat: 51.5001, lng: -0.1246 },
     { name: 'Nova York 🇺🇸', lat: 40.7128, lng: -74.0060 },
     { name: 'Paris 🇫🇷', lat: 48.8566, lng: 2.3522 },
     { name: 'Cairo 🇪🇬', lat: 30.0444, lng: 31.2357 },

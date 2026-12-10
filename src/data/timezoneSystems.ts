@@ -38,13 +38,13 @@ export function getIanaForSystemMode(mode?: TimezoneSystemMode): string | null {
 }
 
 export const TIMEZONE_SYSTEM_CATEGORIES: Array<{ id: 'all' | TimezoneSystemCategory; label: string }> = [
-  { id: 'all', label: 'Todos (24)' },
+  { id: 'all', label: 'Todos (25)' },
   { id: 'civil_political', label: 'Civis & Políticos' },
   { id: 'dst_calendars', label: 'Calendários DST & Cuba' },
   { id: 'solar_astronomical', label: 'Solares & Astronômicos' },
   { id: 'nautical_military', label: 'Náuticos & Militares' },
   { id: 'global_atomic', label: 'Atômicos & Globais' },
-  { id: 'custom', label: 'Manual' },
+  { id: 'custom', label: 'Manual & Próprio' },
 ];
 
 export const ALL_TIMEZONE_SYSTEMS: TimezoneSystemCatalogItem[] = [
@@ -309,6 +309,17 @@ export const ALL_TIMEZONE_SYSTEMS: TimezoneSystemCatalogItem[] = [
     description:
       'Permite configurar livremente qualquer deslocamento em horas ou frações de 30 minutos entre UTC-12 e UTC+14 para simulações personalizadas.',
     badgeHint: 'Offset livre',
+  },
+  {
+    id: 'custom_own',
+    icon: '🛠️',
+    name: 'Fuso Horário Próprio (Tabela Sazonal & Mudanças)',
+    shortName: 'Fuso Próprio',
+    category: 'custom',
+    categoryLabel: 'Próprio / Tabela',
+    description:
+      'Crie seu próprio fuso horário com Fuso Inicial (UTC±HH:MM:SS e sigla em letras sem limite), tabela de Variações Sazonais (Local/UTC, desvio ±min, vigência Início/Fim/Permanente) e Mudanças de Horário. Clique 2x para editar e aplicar!',
+    badgeHint: '2x clique p/ editar',
   },
 ];
 

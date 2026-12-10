@@ -1,5 +1,15 @@
 import * as THREE from 'three';
+import { EnterableBuildingTarget } from '../types/solar';
+import { createExteriorFireEscapeGroup } from './BuildingInteriorBuilder';
 import { CityObstacleBox, CitySceneHandle, TrafficSignalState } from './CitySceneBuilder';
+import {
+  animateHyperRealisticHuman,
+  createHumanGeometryPool,
+  createHyperRealisticHumanMesh,
+  HumanBehaviorMode,
+  humanWalkSpeedFromSeed,
+  HyperRealisticHumanActor,
+} from './RealisticHumanBuilder';
 
 interface FarmVehicle {
   group: THREE.Group;
@@ -15,6 +25,19 @@ interface FarmAnimal {
   headGroup: THREE.Group;
   baseY: number;
   phase: number;
+}
+
+interface FarmPersonActor {
+  human: HyperRealisticHumanActor;
+  waypoints?: Array<[number, number]>;
+  wpIdx: number;
+  posX: number;
+  posZ: number;
+  yaw: number;
+  speedMps: number;
+  walkPhase: number;
+  idleMode: HumanBehaviorMode;
+  phaseOffset: number;
 }
 
 function createFarmGroundTexture(maxAnisotropy: number): THREE.CanvasTexture {
@@ -287,6 +310,17 @@ export function buildFarmScene(maxAnisotropy: number, isSoftwareGl: boolean): Ci
   });
   materialsToDispose.push(buildingWindowMat);
 
+  const enterableBuildings: EnterableBuildingTarget[] = [];
+  const enterableMeshes: THREE.Object3D[] = [];
+  const trackFarmGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    geometriesToDispose.push(g);
+    return g;
+  };
+  const trackFarmMat = <T extends THREE.Material>(m: T): T => {
+    materialsToDispose.push(m);
+    return m;
+  };
+
   // =========================================================================
   // 5. FARMHOUSE (CASA SEDE) AT SW (-16, 0, 15)
   // =========================================================================
@@ -315,13 +349,16 @@ export function buildFarmScene(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     const foundation = new THREE.Mesh(plinthG, stoneMat);
     foundation.position.y = 0.22;
     foundation.receiveShadow = true;
+    foundation.userData.enterableBuildingId = 'farm-casa-sede';
     house.add(foundation);
 
     const body = new THREE.Mesh(bodyG, wallMat);
     body.position.y = 2.15;
     body.castShadow = true;
     body.receiveShadow = true;
+    body.userData.enterableBuildingId = 'farm-casa-sede';
     house.add(body);
+    enterableMeshes.push(foundation, body);
 
     const roof = new THREE.Mesh(roofG, roofMat);
     roof.position.y = 5.1;
@@ -349,7 +386,20 @@ export function buildFarmScene(maxAnisotropy: number, isSoftwareGl: boolean): Ci
 
     const door = new THREE.Mesh(doorG, doorMat);
     door.position.set(0, 1.5, -3.12);
+    door.userData.enterableBuildingId = 'farm-casa-sede';
     house.add(door);
+    enterableMeshes.push(door);
+
+    // Exterior side fire escape staircase for upper attic/loft floor
+    const houseFireEscape = createExteriorFireEscapeGroup({
+      buildingHeight: 3.6,
+      floors: 2,
+      scale: 0.86,
+      trackGeo: trackFarmGeo,
+      trackMat: trackFarmMat,
+    });
+    houseFireEscape.position.set(4.12, 0.35, 0.2);
+    house.add(houseFireEscape);
 
     // Glowing Farmhouse Windows on front, back, left & right faces
     [
@@ -366,12 +416,31 @@ export function buildFarmScene(maxAnisotropy: number, isSoftwareGl: boolean): Ci
       house.add(w);
     });
 
+    house.traverse((ch) => {
+      ch.userData.enterableBuildingId = 'farm-casa-sede';
+    });
     cityGroup.add(house);
     obstacles.push({
       minX: houseX - 4.7,
       maxX: houseX + 4.7,
       minZ: houseZ - 4.9,
       maxZ: houseZ + 3.8,
+    });
+    enterableBuildings.push({
+      id: 'farm-casa-sede',
+      name: 'Casa Sede da Fazenda',
+      archetype: 'farmhouse',
+      floors: 2,
+      doorWorldX: houseX,
+      doorWorldY: 0,
+      doorWorldZ: houseZ - 5.4,
+      doorYaw: Math.PI,
+      footprintW: 8.2,
+      footprintD: 6.2,
+      cx: houseX,
+      cy: 0,
+      cz: houseZ,
+      height: 6.4,
     });
   }
 
@@ -402,7 +471,9 @@ export function buildFarmScene(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     barnBody.position.y = 2.3;
     barnBody.castShadow = true;
     barnBody.receiveShadow = true;
+    barnBody.userData.enterableBuildingId = 'farm-celeiro';
     barn.add(barnBody);
+    enterableMeshes.push(barnBody);
 
     const barnRoof = new THREE.Mesh(barnRoofG, barnRoofMat);
     barnRoof.rotation.x = Math.PI / 2;
@@ -415,7 +486,19 @@ export function buildFarmScene(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     // Big white X-braced barn doors facing +Z (road)
     const barnDoor = new THREE.Mesh(barnDoorG, trimWhiteMat);
     barnDoor.position.set(0, 1.5, 5.72);
+    barnDoor.userData.enterableBuildingId = 'farm-celeiro';
     barn.add(barnDoor);
+    enterableMeshes.push(barnDoor);
+
+    const barnFireEscape = createExteriorFireEscapeGroup({
+      buildingHeight: 4.5,
+      floors: 2,
+      scale: 0.92,
+      trackGeo: trackFarmGeo,
+      trackMat: trackFarmMat,
+    });
+    barnFireEscape.position.set(4.62, 0, -1.0);
+    barn.add(barnFireEscape);
 
     // Illuminated Barn Loft & Side Windows (<= -4.5°)
     [
@@ -436,15 +519,78 @@ export function buildFarmScene(maxAnisotropy: number, isSoftwareGl: boolean): Ci
     const silo = new THREE.Mesh(siloCylG, siloMetalMat);
     silo.position.set(-7.1, 4.7, -1.5);
     silo.castShadow = true;
+    silo.userData.enterableBuildingId = 'farm-silo';
     barn.add(silo);
+    enterableMeshes.push(silo);
+
+    const siloDoor = new THREE.Mesh(trackFarmGeo(new THREE.BoxGeometry(0.95, 2.0, 0.18)), trimWhiteMat);
+    siloDoor.position.set(-7.1, 1.0, 0.56);
+    siloDoor.userData.enterableBuildingId = 'farm-silo';
+    barn.add(siloDoor);
+    enterableMeshes.push(siloDoor);
+
+    const siloEscape = createExteriorFireEscapeGroup({
+      buildingHeight: 8.6,
+      floors: 3,
+      scale: 0.8,
+      trackGeo: trackFarmGeo,
+      trackMat: trackFarmMat,
+    });
+    siloEscape.position.set(-5.05, 0, -1.5);
+    barn.add(siloEscape);
 
     const siloDome = new THREE.Mesh(siloDomeG, siloMetalMat);
     siloDome.position.set(-7.1, 9.4, -1.5);
     barn.add(siloDome);
 
+    barn.traverse((ch) => {
+      if (!ch.userData.enterableBuildingId) {
+        ch.userData.enterableBuildingId = ch.position.x < -4.8 ? 'farm-silo' : 'farm-celeiro';
+      }
+    });
+    barnRoof.userData.enterableBuildingId = 'farm-celeiro';
+    barnFireEscape.traverse((c) => { c.userData.enterableBuildingId = 'farm-celeiro'; });
+    siloEscape.traverse((c) => { c.userData.enterableBuildingId = 'farm-silo'; });
+    siloDome.userData.enterableBuildingId = 'farm-silo';
+
     cityGroup.add(barn);
     obstacles.push({ minX: barnX - 4.9, maxX: barnX + 4.9, minZ: barnZ - 6.0, maxZ: barnZ + 6.0 });
     obstacles.push({ minX: barnX - 9.4, maxX: barnX - 4.8, minZ: barnZ - 3.8, maxZ: barnZ + 0.8 });
+
+    enterableBuildings.push(
+      {
+        id: 'farm-celeiro',
+        name: 'Celeiro & Sótão de Feno',
+        archetype: 'barn_loft',
+        floors: 2,
+        doorWorldX: barnX,
+        doorWorldY: 0,
+        doorWorldZ: barnZ + 6.6,
+        doorYaw: 0,
+        footprintW: 9.2,
+        footprintD: 11.4,
+        cx: barnX,
+        cy: 0,
+        cz: barnZ,
+        height: 7.5,
+      },
+      {
+        id: 'farm-silo',
+        name: 'Silo & Mirante Metálico',
+        archetype: 'stone_observatory',
+        floors: 3,
+        doorWorldX: barnX - 7.1,
+        doorWorldY: 0,
+        doorWorldZ: barnZ + 1.4,
+        doorYaw: 0,
+        footprintW: 4.2,
+        footprintD: 4.2,
+        cx: barnX - 7.1,
+        cy: 0,
+        cz: barnZ - 1.5,
+        height: 10.5,
+      }
+    );
   }
 
   // =========================================================================
@@ -840,6 +986,78 @@ export function buildFarmScene(maxAnisotropy: number, isSoftwareGl: boolean): Ci
   }
 
   // =========================================================================
+  // 9B. HYPER-REALISTIC FARM WORKERS & RESIDENTS (TRUE WALKING SPEEDS)
+  // =========================================================================
+  const farmHumanPool = createHumanGeometryPool();
+  const farmPeople: FarmPersonActor[] = [];
+  const farmShirtPalette = [0xb45309, 0x15803d, 0x1d4ed8, 0xdc2626, 0x7c2d12, 0x0f766e];
+
+  const farmPersonSpecs: Array<{
+    x: number;
+    z: number;
+    yaw: number;
+    waypoints?: Array<[number, number]>;
+    idleMode: HumanBehaviorMode;
+    hasBackpack?: boolean;
+  }> = [
+    {
+      x: -9,
+      z: 2.5,
+      yaw: 0,
+      waypoints: [
+        [-9, 2.5],
+        [-3.2, 1.5],
+        [-3.2, -3.5],
+        [-11, -3.5],
+      ],
+      idleMode: 'walk',
+    },
+    {
+      x: 5.5,
+      z: -12,
+      yaw: 0,
+      waypoints: [
+        [5.5, -12],
+        [6.8, -22],
+        [4.2, -26],
+        [4.5, -13],
+      ],
+      idleMode: 'walk',
+      hasBackpack: true,
+    },
+    { x: -13.5, z: 9.2, yaw: 1.5, idleMode: 'idle_talk' },
+    { x: -12.3, z: 9.3, yaw: -1.6, idleMode: 'idle_talk' },
+    { x: 3.4, z: 0.4, yaw: -1.65, idleMode: 'observe_sun' },
+    { x: -16.8, z: 10.6, yaw: Math.PI, idleMode: 'sit_rest' },
+  ];
+
+  farmPersonSpecs.forEach((spec, idx) => {
+    const human = createHyperRealisticHumanMesh(farmHumanPool, {
+      seed: 310 + idx * 13,
+      shirtHex: farmShirtPalette[idx % farmShirtPalette.length],
+      hairStyle: idx % 2 === 0 ? 'headband' : 'short',
+      hasBackpack: spec.hasBackpack,
+      castShadow: !isSoftwareGl && idx < 4,
+    });
+    human.root.position.set(spec.x, spec.idleMode === 'sit_rest' ? 0.15 : 0, spec.z);
+    human.root.rotation.y = spec.yaw;
+    cityGroup.add(human.root);
+
+    farmPeople.push({
+      human,
+      waypoints: spec.waypoints,
+      wpIdx: 1,
+      posX: spec.x,
+      posZ: spec.z,
+      yaw: spec.yaw,
+      speedMps: humanWalkSpeedFromSeed(idx + 33, idx === 5),
+      walkPhase: idx * 1.3,
+      idleMode: spec.idleMode,
+      phaseOffset: idx * 1.1,
+    });
+  });
+
+  // =========================================================================
   // 10. FARM STATE UPDATE (POSTES <= -3° & CASAS/CELEIRO <= -4.5° + ANIMAÇÕES)
   // =========================================================================
   const farmLightAmbient = new THREE.PointLight(0xffdfb0, 0, 70, 1.5);
@@ -903,14 +1121,55 @@ export function buildFarmScene(maxAnisotropy: number, isSoftwareGl: boolean): Ci
       }
     }
 
+    // 6. Hyper-Realistic Farm People Locomotion & Behaviors
+    const dt = Math.max(0.001, Math.min(0.1, deltaSec || 0.016));
+    for (let i = 0; i < farmPeople.length; i++) {
+      const fp = farmPeople[i];
+      if (fp.waypoints && fp.waypoints.length >= 2) {
+        const [tx, tz] = fp.waypoints[fp.wpIdx];
+        const dx = tx - fp.posX;
+        const dz = tz - fp.posZ;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.25) {
+          fp.wpIdx = (fp.wpIdx + 1) % fp.waypoints.length;
+        } else {
+          const step = Math.min(dist, fp.speedMps * dt);
+          fp.posX += (dx / dist) * step;
+          fp.posZ += (dz / dist) * step;
+          const targetYaw = Math.atan2(dx, dz);
+          let diff = (targetYaw - fp.yaw) % (Math.PI * 2);
+          if (diff > Math.PI) diff -= Math.PI * 2;
+          if (diff < -Math.PI) diff += Math.PI * 2;
+          fp.yaw += diff * Math.min(1, dt * 6);
+          fp.walkPhase += fp.speedMps * dt * 3.85;
+        }
+        fp.human.root.position.set(fp.posX, 0, fp.posZ);
+        fp.human.root.rotation.y = fp.yaw;
+        animateHyperRealisticHuman(fp.human, {
+          mode: 'walk',
+          elapsedSec,
+          walkPhase: fp.walkPhase,
+          phaseOffset: fp.phaseOffset,
+        });
+      } else {
+        animateHyperRealisticHuman(fp.human, {
+          mode: fp.idleMode,
+          elapsedSec,
+          walkPhase: 0,
+          phaseOffset: fp.phaseOffset,
+        });
+      }
+    }
+
     return { ew: 'green', ns: 'red' };
   };
 
   const dispose = () => {
+    farmHumanPool.dispose();
     geometriesToDispose.forEach((g) => g.dispose());
     materialsToDispose.forEach((m) => m.dispose());
     texturesToDispose.forEach((t) => t.dispose());
   };
 
-  return { cityGroup, obstacles, updateCityState, dispose };
+  return { cityGroup, obstacles, enterableBuildings, enterableMeshes, updateCityState, dispose };
 }

@@ -1641,10 +1641,10 @@ const RAW_COMPUTER_TIMEZONES: RawTzTuple[] = [
     "Canada",
     53.55,
     -113.4667,
-    -7,
     -6,
-    1,
-    "Mountain - AB, BC(E), NT(E), SK(W)"
+    -6,
+    0,
+    "Alberta — UTC-6 Fixo desde Outono/Nov 2026"
   ],
   [
     "America/Yellowknife",
@@ -1652,12 +1652,12 @@ const RAW_COMPUTER_TIMEZONES: RawTzTuple[] = [
     0,
     "CA",
     "Canada",
-    53.55,
-    -113.4667,
-    -7,
+    62.454,
+    -114.3718,
     -6,
-    1,
-    "Mountain - AB, BC(E), NT(E), SK(W)"
+    -6,
+    0,
+    "Territórios do Noroeste — UTC-6 Fixo desde Outono/Nov 2026"
   ],
   [
     "Canada/Mountain",
@@ -1667,10 +1667,10 @@ const RAW_COMPUTER_TIMEZONES: RawTzTuple[] = [
     "Canada",
     53.55,
     -113.4667,
-    -7,
     -6,
-    1,
-    "Mountain - AB, BC(E), NT(E), SK(W)"
+    -6,
+    0,
+    "Alberta & NWT — UTC-6 Fixo desde Outono/Nov 2026"
   ],
   [
     "America/Eirunepe",
@@ -2070,10 +2070,10 @@ const RAW_COMPUTER_TIMEZONES: RawTzTuple[] = [
     "Canada",
     68.3497,
     -133.7167,
-    -7,
     -6,
-    1,
-    "Mountain - NT (west)"
+    -6,
+    0,
+    "Territórios do Noroeste (Oeste) — UTC-6 Fixo desde Outono/Nov 2026"
   ],
   [
     "America/Iqaluit",
@@ -3279,10 +3279,10 @@ const RAW_COMPUTER_TIMEZONES: RawTzTuple[] = [
     "Canada",
     49.2667,
     -123.1167,
-    -8,
     -7,
-    1,
-    "MST - BC (most areas)"
+    -7,
+    0,
+    "Colúmbia Britânica (maior parte) — UTC-7 Fixo desde Outono/Nov 2026"
   ],
   [
     "Canada/Pacific",
@@ -3292,10 +3292,10 @@ const RAW_COMPUTER_TIMEZONES: RawTzTuple[] = [
     "Canada",
     49.2667,
     -123.1167,
-    -8,
     -7,
-    1,
-    "MST - BC (most areas)"
+    -7,
+    0,
+    "Colúmbia Britânica — UTC-7 Fixo desde Outono/Nov 2026"
   ],
   [
     "America/Whitehorse",
@@ -3331,10 +3331,10 @@ const RAW_COMPUTER_TIMEZONES: RawTzTuple[] = [
     "Canada",
     49.8833,
     -97.15,
-    -6,
     -5,
-    1,
-    "Central - ON (west), Manitoba"
+    -5,
+    0,
+    "Manitoba & Ontário (NO) — UTC-5 Fixo desde Outono/Nov 2026"
   ],
   [
     "America/Rainy_River",
@@ -3344,10 +3344,10 @@ const RAW_COMPUTER_TIMEZONES: RawTzTuple[] = [
     "Canada",
     49.8833,
     -97.15,
-    -6,
     -5,
-    1,
-    "Central - ON (west), Manitoba"
+    -5,
+    0,
+    "Ontário (NO adjacente) & Manitoba — UTC-5 Fixo desde Outono/Nov 2026"
   ],
   [
     "Canada/Central",
@@ -3357,10 +3357,10 @@ const RAW_COMPUTER_TIMEZONES: RawTzTuple[] = [
     "Canada",
     49.8833,
     -97.15,
-    -6,
     -5,
-    1,
-    "Central - ON (west), Manitoba"
+    -5,
+    0,
+    "Manitoba & Ontário (NO) — UTC-5 Fixo desde Outono/Nov 2026"
   ],
   [
     "America/Yakutat",

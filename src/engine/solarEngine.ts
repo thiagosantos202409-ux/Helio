@@ -1,12 +1,42 @@
 /**
  * High-Precision Solar Mechanics & Astronomical Engine
- * Implements the 6 Core Solar Formulations for Games & Simulations
+ * Implements the 7 Core Solar & Climate-Thermal Formulations for Games & Simulations
  * Includes NOAA / IANA Historical Timezone & DST Resolution Engine
  */
 
-import { SolarInputParameters, SolarCalculationResult, FormulaStepDetails, Solar3DVector, HistoricalTimezoneDetails, SeasonInfo, AstronomicalSeasonName, DstTransitionInfo } from '../types/solar';
+import {
+  SolarInputParameters,
+  SolarCalculationResult,
+  FormulaStepDetails,
+  Solar3DVector,
+  HistoricalTimezoneDetails,
+  SeasonInfo,
+  AstronomicalSeasonName,
+  DstTransitionInfo,
+  TimezoneSystemMode,
+  CustomOwnTimezoneProfile,
+  LiveWeatherTelemetry,
+  WeatherConditionId,
+  GeoFeatureId,
+} from '../types/solar';
 import { getNatoZoneDetails, getIanaForSystemMode, ALL_TIMEZONE_SYSTEMS } from '../data/timezoneSystems';
 import { resolveRegionalTimezoneAbbrev, getTimezonePronunciation } from '../data/timezonePronunciations';
+import { getLeapSecondPauseState } from '../services/bigBenChimeService';
+import { getLeapHourActiveState } from '../services/leapSecondService';
+import { classifyNoaaTimezone } from '../services/noaaClassifier';
+import {
+  resolveCustomOwnTimezoneOffset,
+  findNextCustomTimezoneTransition,
+  formatSecondsShortUtc,
+  loadStoredCustomTimezoneProfile,
+} from '../services/customTimezoneService';
+import {
+  buildTiltCausesSummary,
+  computeDailyMeanInsolation,
+  computeIntegratedClimateReport,
+  getWeatherMeta,
+  synthesizeClimateWeather,
+} from '../services/weatherService';
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
@@ -36,20 +66,62 @@ function readHavanaCustomOverride(
   return null;
 }
 
-function readRawTzOffset(
+// Regras permanentes do Outono de 2026 no Canadá (abolição do retorno ao horário padrão em 01/11/2026):
+// • Colúmbia Britânica (maior parte, incl. Vancouver): UTC-7 permanente (PT) a partir de 01/11/2026 02:00 PDT (09:00 UTC)
+// • Alberta e Territórios do Noroeste: UTC-6 permanente (MT) a partir de 01/11/2026 02:00 MDT (08:00 UTC)
+// • Manitoba e noroeste adjacente de Ontário: UTC-5 permanente (CT) a partir de 01/11/2026 02:00 CDT (07:00 UTC)
+const CANADA_BC_2026_PERMANENT_START_UTC_MS = Date.UTC(2026, 10, 1, 9, 0, 0);
+const CANADA_AB_NWT_2026_PERMANENT_START_UTC_MS = Date.UTC(2026, 10, 1, 8, 0, 0);
+const CANADA_MB_2026_PERMANENT_START_UTC_MS = Date.UTC(2026, 10, 1, 7, 0, 0);
+
+function readCanada2026PermanentOverride(
   timeZoneId: string,
-  date: Date
-): { offsetHours: number; timezoneAbbrev: string } {
-  const havanaOverride = readHavanaCustomOverride(timeZoneId, date.getTime());
-  if (havanaOverride) {
-    return {
-      offsetHours: havanaOverride.offsetHours,
-      timezoneAbbrev: havanaOverride.timezoneAbbrev,
-    };
+  utcMs: number
+): { offsetHours: number; isDst: boolean; timezoneAbbrev: string } | null {
+  if (
+    (timeZoneId === 'America/Vancouver' || timeZoneId === 'Canada/Pacific') &&
+    utcMs >= CANADA_BC_2026_PERMANENT_START_UTC_MS
+  ) {
+    return { offsetHours: -7, isDst: false, timezoneAbbrev: 'PT' };
   }
 
-  try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
+  if (
+    (timeZoneId === 'America/Edmonton' ||
+      timeZoneId === 'America/Yellowknife' ||
+      timeZoneId === 'America/Inuvik' ||
+      timeZoneId === 'Canada/Mountain') &&
+    utcMs >= CANADA_AB_NWT_2026_PERMANENT_START_UTC_MS
+  ) {
+    return { offsetHours: -6, isDst: false, timezoneAbbrev: 'MT' };
+  }
+
+  if (
+    (timeZoneId === 'America/Winnipeg' ||
+      timeZoneId === 'America/Rainy_River' ||
+      timeZoneId === 'Canada/Central') &&
+    utcMs >= CANADA_MB_2026_PERMANENT_START_UTC_MS
+  ) {
+    return { offsetHours: -5, isDst: false, timezoneAbbrev: 'CT' };
+  }
+
+  return null;
+}
+
+export function hasCustomTimezoneOverride(timeZoneId: string, date: Date): boolean {
+  const utcMs = date.getTime();
+  return (
+    readHavanaCustomOverride(timeZoneId, utcMs) !== null ||
+    readCanada2026PermanentOverride(timeZoneId, utcMs) !== null
+  );
+}
+
+const tzFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const tzYearBoundsCache = new Map<string, { minOffset: number; maxOffset: number }>();
+
+function getCachedTzFormatter(timeZoneId: string): Intl.DateTimeFormat {
+  let fmt = tzFormatterCache.get(timeZoneId);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-US', {
       timeZone: timeZoneId,
       timeZoneName: 'short',
       year: 'numeric',
@@ -60,7 +132,35 @@ function readRawTzOffset(
       second: '2-digit',
       hour12: false,
     });
+    if (tzFormatterCache.size > 300) tzFormatterCache.clear();
+    tzFormatterCache.set(timeZoneId, fmt);
+  }
+  return fmt;
+}
 
+function readRawTzOffset(
+  timeZoneId: string,
+  date: Date
+): { offsetHours: number; timezoneAbbrev: string } {
+  const utcMs = date.getTime();
+  const havanaOverride = readHavanaCustomOverride(timeZoneId, utcMs);
+  if (havanaOverride) {
+    return {
+      offsetHours: havanaOverride.offsetHours,
+      timezoneAbbrev: havanaOverride.timezoneAbbrev,
+    };
+  }
+
+  const canadaOverride = readCanada2026PermanentOverride(timeZoneId, utcMs);
+  if (canadaOverride) {
+    return {
+      offsetHours: canadaOverride.offsetHours,
+      timezoneAbbrev: canadaOverride.timezoneAbbrev,
+    };
+  }
+
+  try {
+    const formatter = getCachedTzFormatter(timeZoneId);
     const parts = formatter.formatToParts(date);
     const getPart = (type: string) => parts.find((p) => p.type === type)?.value || '';
 
@@ -79,7 +179,7 @@ function readRawTzOffset(
     const abbrev = resolveRegionalTimezoneAbbrev(timeZoneId, offsetHours, rawAbbrev);
 
     return { offsetHours, timezoneAbbrev: abbrev };
-  } catch (err) {
+  } catch {
     return { offsetHours: 0, timezoneAbbrev: 'UTC' };
   }
 }
@@ -92,18 +192,33 @@ export function getHistoricalTimezoneOffset(
   timeZoneId: string,
   date: Date
 ): { offsetHours: number; isDst: boolean; timezoneAbbrev: string } {
-  const havanaOverride = readHavanaCustomOverride(timeZoneId, date.getTime());
+  const utcMs = date.getTime();
+  const havanaOverride = readHavanaCustomOverride(timeZoneId, utcMs);
   if (havanaOverride) {
     return havanaOverride;
   }
 
+  const canadaOverride = readCanada2026PermanentOverride(timeZoneId, utcMs);
+  if (canadaOverride) {
+    return canadaOverride;
+  }
+
   const current = readRawTzOffset(timeZoneId, date);
   const year = date.getUTCFullYear();
-  const jan = readRawTzOffset(timeZoneId, new Date(Date.UTC(year, 0, 1, 12, 0, 0)));
-  const jul = readRawTzOffset(timeZoneId, new Date(Date.UTC(year, 6, 1, 12, 0, 0)));
+  const yearKey = `${timeZoneId}|${year}`;
+  let bounds = tzYearBoundsCache.get(yearKey);
+  if (!bounds) {
+    const jan = readRawTzOffset(timeZoneId, new Date(Date.UTC(year, 0, 1, 12, 0, 0)));
+    const jul = readRawTzOffset(timeZoneId, new Date(Date.UTC(year, 6, 1, 12, 0, 0)));
+    bounds = {
+      minOffset: Math.min(jan.offsetHours, jul.offsetHours),
+      maxOffset: Math.max(jan.offsetHours, jul.offsetHours),
+    };
+    if (tzYearBoundsCache.size > 600) tzYearBoundsCache.clear();
+    tzYearBoundsCache.set(yearKey, bounds);
+  }
 
-  const minOffset = Math.min(jan.offsetHours, jul.offsetHours);
-  const maxOffset = Math.max(jan.offsetHours, jul.offsetHours);
+  const { minOffset, maxOffset } = bounds;
 
   let isDst = false;
   if (Math.abs(maxOffset - minOffset) > 0.05) {
@@ -132,7 +247,20 @@ const dstTransitionCache = new Map<string, DstTransitionInfo>();
  * Finds the next upcoming DST / clock offset change for any IANA timezone within the next ~2 years.
  * Exact down to the minute via coarse step + binary search.
  */
-export function findNextDstTransition(timeZoneId: string, fromDate: Date): DstTransitionInfo {
+export function findNextDstTransition(
+  timeZoneId: string,
+  fromDate: Date,
+  customProfile?: CustomOwnTimezoneProfile,
+  coords?: { lat: number; lon: number }
+): DstTransitionInfo {
+  if (timeZoneId === 'CustomOwn' || timeZoneId.startsWith('CustomOwn/')) {
+    return findNextCustomTimezoneTransition(
+      customProfile || loadStoredCustomTimezoneProfile(),
+      fromDate,
+      undefined,
+      coords
+    );
+  }
   if (
     !timeZoneId ||
     timeZoneId === 'UTC' ||
@@ -171,10 +299,10 @@ export function findNextDstTransition(timeZoneId: string, fromDate: Date): DstTr
     return noRes;
   }
 
-  // Binary search down to 1-minute precision
+  // Binary search down to 1-second precision
   let lo = foundRange.start;
   let hi = foundRange.end;
-  while (hi - lo > 60000) {
+  while (hi - lo > 1000) {
     const mid = Math.floor((lo + hi) / 2);
     const midOff = readRawTzOffset(timeZoneId, new Date(mid)).offsetHours;
     if (Math.abs(midOff - foundRange.oldOff) <= 0.01) {
@@ -183,10 +311,11 @@ export function findNextDstTransition(timeZoneId: string, fromDate: Date): DstTr
       hi = mid;
     }
   }
+  const snappedHi = Math.abs(hi - Math.round(hi / 60000) * 60000) <= 2500 ? Math.round(hi / 60000) * 60000 : hi;
 
-  const transitionUtcDate = new Date(hi);
+  const transitionUtcDate = new Date(snappedHi);
   const deltaMinutes = Math.round((foundRange.newOff - foundRange.oldOff) * 60);
-  const localBeforeDate = new Date(hi + foundRange.oldOff * 3600000);
+  const localBeforeDate = new Date(snappedHi + foundRange.oldOff * 3600000);
   const pad = (n: number) => n.toString().padStart(2, '0');
   const transitionLocalDateFormatted = `${pad(localBeforeDate.getUTCDate())}-${pad(localBeforeDate.getUTCMonth() + 1)}-${localBeforeDate.getUTCFullYear()}`;
   const transitionLocalTimeFormatted = `${pad(localBeforeDate.getUTCHours())}:${pad(localBeforeDate.getUTCMinutes())}`;
@@ -206,8 +335,39 @@ export function findNextDstTransition(timeZoneId: string, fromDate: Date): DstTr
     deltaMinutes,
     directionLabel,
   };
-  dstTransitionCache.set(dayKey, result);
+  // Only cache if transition isn't on the same UTC date (so we never serve a stale past transition on transition day)
+  if (transitionUtcDate.toISOString().slice(0, 10) !== fromDate.toISOString().slice(0, 10)) {
+    dstTransitionCache.set(dayKey, result);
+  }
   return result;
+}
+
+export function findNextDstTransitionByDirection(
+  timeZoneId: string,
+  fromDate: Date,
+  direction: 'advance' | 'delay',
+  customProfile?: CustomOwnTimezoneProfile,
+  coords?: { lat: number; lon: number }
+): DstTransitionInfo {
+  if (timeZoneId === 'CustomOwn' || timeZoneId.startsWith('CustomOwn/')) {
+    return findNextCustomTimezoneTransition(
+      customProfile || loadStoredCustomTimezoneProfile(),
+      fromDate,
+      direction,
+      coords
+    );
+  }
+  let cursor = new Date(fromDate.getTime());
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const info = findNextDstTransition(timeZoneId, cursor);
+    if (!info.hasTransition || !info.transitionUtcDate || info.deltaMinutes === undefined) {
+      return { hasTransition: false };
+    }
+    if (direction === 'advance' && info.deltaMinutes > 0) return info;
+    if (direction === 'delay' && info.deltaMinutes < 0) return info;
+    cursor = new Date(info.transitionUtcDate.getTime() + 3600 * 1000);
+  }
+  return { hasTransition: false };
 }
 
 /**
@@ -224,10 +384,10 @@ export function getDayOfYear(date: Date): number {
  */
 export function formatMinutesToTimeString(totalMinutes: number): string {
   const normMin = ((totalMinutes % 1440) + 1440) % 1440;
-  const hours = Math.floor(normMin / 60);
-  const remMin = normMin % 60;
-  const minutes = Math.floor(remMin);
-  const seconds = Math.floor((remMin - minutes) * 60);
+  const totalWholeSeconds = Math.floor(normMin * 60 + 1e-7) % 86400;
+  const hours = Math.floor(totalWholeSeconds / 3600);
+  const minutes = Math.floor((totalWholeSeconds % 3600) / 60);
+  const seconds = totalWholeSeconds % 60;
 
   const pad = (n: number) => n.toString().padStart(2, '0');
   return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
@@ -269,6 +429,8 @@ function signedAngleDiffDeg(aDeg: number, targetDeg: number): number {
   return diff;
 }
 
+const seasonTransitionBucketCache = new Map<string, { targetDeg: number; transitionUtcDate: Date }>();
+
 /**
  * Solves the exact UTC timestamp when the apparent Sun reaches the next cardinal ecliptic longitude
  * (0° Mar Equinox, 90° Jun Solstice, 180° Sep Equinox, 270° Dec Solstice).
@@ -289,6 +451,13 @@ export function findNextSeasonTransitionUtc(currentUtcMs: number): {
     targetDeg = 90;
   }
 
+  const approxYear = Math.floor(1970 + currentUtcMs / (365.24219 * 86400000));
+  const cacheKey = `${approxYear}|${targetDeg}`;
+  const cached = seasonTransitionBucketCache.get(cacheKey);
+  if (cached && cached.transitionUtcDate.getTime() > currentUtcMs && cached.transitionUtcDate.getTime() - currentUtcMs < 105 * 86400000) {
+    return cached;
+  }
+
   const degRemaining = targetDeg - curLong;
   let tMs = currentUtcMs + (degRemaining / 360) * 365.24219 * 86400000;
 
@@ -304,9 +473,71 @@ export function findNextSeasonTransitionUtc(currentUtcMs: number): {
     }
   }
 
-  return {
+  const res = {
     targetDeg: wrappedTarget,
     transitionUtcDate: new Date(Math.round(tMs)),
+  };
+  if (seasonTransitionBucketCache.size > 400) seasonTransitionBucketCache.clear();
+  seasonTransitionBucketCache.set(cacheKey, res);
+  return res;
+}
+
+/**
+ * Solves the exact UTC timestamp when the Sun crosses ±45° declination
+ * for high axial tilt (|axialTilt| >= 45°), marking the start/end of "Inverno Equatorial" at Lat 0°.
+ */
+export function findNextDeclination45TransitionUtc(
+  currentUtcMs: number,
+  axialTiltDeg: number
+): { transitionUtcDate: Date; enteringWinter: boolean; targetDeclSign: '+' | '-' } {
+  const curLong = getApparentSunLongitudeDeg(currentUtcMs);
+  const sinTilt = Math.sin(Math.abs(axialTiltDeg) * DEG2RAD);
+  const ratio = sinTilt > 1e-6 ? Math.min(1, Math.SQRT1_2 / sinTilt) : 1;
+  const alphaDeg = Math.asin(ratio) * RAD2DEG; // 0 < alphaDeg <= 90
+
+  const candidates: Array<{ deg: number; enteringWinter: boolean; targetDeclSign: '+' | '-' }> =
+    alphaDeg >= 89.999
+      ? [
+          { deg: 90, enteringWinter: true, targetDeclSign: '+' },
+          { deg: 270, enteringWinter: true, targetDeclSign: '-' },
+        ]
+      : [
+          { deg: alphaDeg, enteringWinter: true, targetDeclSign: '+' },
+          { deg: 180 - alphaDeg, enteringWinter: false, targetDeclSign: '+' },
+          { deg: 180 + alphaDeg, enteringWinter: true, targetDeclSign: '-' },
+          { deg: 360 - alphaDeg, enteringWinter: false, targetDeclSign: '-' },
+        ];
+
+  let picked = {
+    deg: candidates[0].deg + 360,
+    enteringWinter: candidates[0].enteringWinter,
+    targetDeclSign: candidates[0].targetDeclSign,
+  };
+  for (const c of candidates) {
+    if (c.deg > curLong + 0.0005) {
+      picked = c;
+      break;
+    }
+  }
+
+  const degRemaining = picked.deg - curLong;
+  let tMs = currentUtcMs + (degRemaining / 360) * 365.24219 * 86400000;
+  const h = 60000;
+  const wrappedTarget = picked.deg % 360;
+  for (let i = 0; i < 6; i++) {
+    const f = signedAngleDiffDeg(getApparentSunLongitudeDeg(tMs), wrappedTarget);
+    const fPlus = signedAngleDiffDeg(getApparentSunLongitudeDeg(tMs + h), wrappedTarget);
+    const fMinus = signedAngleDiffDeg(getApparentSunLongitudeDeg(tMs - h), wrappedTarget);
+    const deriv = (fPlus - fMinus) / (2 * h);
+    if (Math.abs(deriv) > 1e-12) {
+      tMs -= f / deriv;
+    }
+  }
+
+  return {
+    transitionUtcDate: new Date(Math.round(tMs)),
+    enteringWinter: picked.enteringWinter,
+    targetDeclSign: picked.targetDeclSign,
   };
 }
 
@@ -317,14 +548,50 @@ export function calculateSolarPosition(params: SolarInputParameters): SolarCalcu
   const { referenceDate, latitude, longitude, axialTilt, timeZoneId, autoHistoricalTimezone } = params;
   const timezoneSystemMode = params.timezoneSystemMode || 'noaa_official';
 
-  // 1. UTC Hour & Fractional Day of Year
-  const utcHours = referenceDate.getUTCHours();
-  const utcMinutes = referenceDate.getUTCMinutes();
-  const utcSeconds = referenceDate.getUTCSeconds();
-  const utcMs = referenceDate.getUTCMilliseconds();
+  // 1. UTC Hour & Fractional Day of Year (including UTC Leap Second 23:59:60 & Leap Hour 24:MM:SS support)
+  const rawUtcMs = referenceDate.getTime();
+  const dwellMs = params.leapSecondDwellMs || 0;
+  const hourDwellMs = params.leapHourDwellMs || 0;
+  const leapState = getLeapSecondPauseState(rawUtcMs, dwellMs);
+  const leapHourState = getLeapHourActiveState(rawUtcMs, hourDwellMs);
+  const effectiveUtcDisplayDate =
+    leapState === 2 && !(dwellMs > 0)
+      ? new Date(rawUtcMs - 1000)
+      : referenceDate;
+  const utcHours = leapHourState === 2 ? 24 : effectiveUtcDisplayDate.getUTCHours();
+  const utcMinutes =
+    leapHourState === 2
+      ? Math.floor(hourDwellMs / 60000) % 60
+      : effectiveUtcDisplayDate.getUTCMinutes();
+  const utcSeconds =
+    leapHourState === 2
+      ? Math.floor((hourDwellMs % 60000) / 1000)
+      : leapState === 2
+        ? 60
+        : effectiveUtcDisplayDate.getUTCSeconds();
+  const utcMs =
+    leapHourState === 2 ? Math.floor(hourDwellMs % 1000) : effectiveUtcDisplayDate.getUTCMilliseconds();
 
   const utcHourFraction = utcHours + (utcMinutes / 60) + (utcSeconds / 3600) + (utcMs / 3600000);
-  const utcMinutesTotal = utcHourFraction * 60;
+  const utcSecsStr = leapState === 2 && leapHourState !== 2 ? '60' : String(utcSeconds).padStart(2, '0');
+  const utcTimeFormatted = `${effectiveUtcDisplayDate.getUTCFullYear()}-${String(effectiveUtcDisplayDate.getUTCMonth() + 1).padStart(2, '0')}-${String(effectiveUtcDisplayDate.getUTCDate()).padStart(2, '0')} ${String(utcHours).padStart(2, '0')}:${String(utcMinutes).padStart(2, '0')}:${utcSecsStr} UTC${leapHourState === 2 ? ' (HB)' : ''}`;
+
+  // Continuous Physical Solar/UT1 Time (never stops on +1s :60 / +1h Leap Hour nor jumps on -1s / -1h skip)
+  const shiftMs = params.solarLeapShiftMs || 0;
+  const solarContinuousMs =
+    hourDwellMs > 0
+      ? rawUtcMs + 1 + hourDwellMs + shiftMs
+      : dwellMs > 0
+        ? rawUtcMs + 1 + dwellMs + shiftMs
+        : rawUtcMs + shiftMs;
+  const solarContinuousDate = new Date(solarContinuousMs);
+  const solarUtcHours = solarContinuousDate.getUTCHours();
+  const solarUtcMinutes = solarContinuousDate.getUTCMinutes();
+  const solarUtcSeconds = solarContinuousDate.getUTCSeconds();
+  const solarUtcMsPart = solarContinuousDate.getUTCMilliseconds();
+  const solarUtcHourFraction =
+    solarUtcHours + solarUtcMinutes / 60 + solarUtcSeconds / 3600 + solarUtcMsPart / 3600000;
+  const solarUtcMinutesTotal = solarUtcHourFraction * 60;
 
   const dayOfYear = getDayOfYear(referenceDate);
 
@@ -332,7 +599,7 @@ export function calculateSolarPosition(params: SolarInputParameters): SolarCalcu
   // Formulação astronômica de alta precisão (NOAA / Smart / Meeus):
   // Integra a inclinação axial da Terra (ε) através do fator de obliquidade y = tan²(ε / 2)
   // e a órbita elíptica elipsoidal da Terra com excentricidade e
-  const julianDay = 2440587.5 + (referenceDate.getTime() / 86400000);
+  const julianDay = 2440587.5 + (solarContinuousMs / 86400000);
   const julianCentury = (julianDay - 2451545.0) / 36525.0;
 
   // Longitude Média Geométrica do Sol (L₀ em graus e radianos)
@@ -616,6 +883,57 @@ export function calculateSolarPosition(params: SolarInputParameters): SolarCalcu
       break;
     }
 
+    case 'custom_own': {
+      const profile = params.customOwnTimezone || loadStoredCustomTimezoneProfile();
+      const resolved = resolveCustomOwnTimezoneOffset(profile, referenceDate, {
+        lat: latitude,
+        lon: longitude,
+      });
+      if (resolved.matchedByCoverage === false) {
+        const noaaFallback = classifyNoaaTimezone(latitude, longitude);
+        const noaaRes = getHistoricalTimezoneOffset(noaaFallback.timeZoneId, referenceDate);
+        const pron = getTimezonePronunciation(
+          noaaFallback.timeZoneId,
+          noaaRes.timezoneAbbrev,
+          noaaRes.offsetHours,
+          referenceDate
+        );
+        activeCivilOffset = noaaRes.offsetHours;
+        const sign = noaaRes.offsetHours >= 0 ? '+' : '';
+        timezoneSystemDescription = `Fuso Próprio (fora da abrangência · usando NOAA ${noaaFallback.timeZoneId} · ${pron.abbrev} UTC${sign}${noaaRes.offsetHours})`;
+        specialClockDisplay = `${pron.abbrev} (UTC${sign}${noaaRes.offsetHours} · NOAA Local)`;
+        historicalInfo = {
+          timeZoneId: noaaFallback.timeZoneId,
+          offsetHours: noaaRes.offsetHours,
+          isDst: noaaRes.isDst,
+          timezoneAbbrev: pron.abbrev,
+          timezoneFullName: `${pron.fullNamePt} (Sem Fuso Próprio aqui)`,
+          timezonePronunciation: pron.pronunciationGuide,
+          isAutoApplied: true,
+        };
+      } else {
+        activeCivilOffset = resolved.offsetHours;
+        const utcShort = formatSecondsShortUtc(resolved.offsetSeconds);
+        const seasonalTag =
+          resolved.seasonalDeltaMinutes !== 0
+            ? `Sazonal ${resolved.seasonalDeltaMinutes >= 0 ? '+' : ''}${resolved.seasonalDeltaMinutes}m`
+            : 'Base';
+        const scopeTag = resolved.coverageSummary ? ` · ${resolved.coverageSummary}` : '';
+        timezoneSystemDescription = `${resolved.profileName} · ${resolved.abbrev} (${utcShort} · ${seasonalTag})${scopeTag}`;
+        specialClockDisplay = `${resolved.abbrev} (${utcShort})`;
+        historicalInfo = {
+          timeZoneId: 'CustomOwn',
+          offsetHours: resolved.offsetHours,
+          isDst: resolved.isDst,
+          timezoneAbbrev: resolved.abbrev,
+          timezoneFullName: `${resolved.profileName} (${resolved.activeRuleLabel}${scopeTag})`,
+          timezonePronunciation: `${resolved.abbrev} · ${resolved.profileName}`,
+          isAutoApplied: true,
+        };
+      }
+      break;
+    }
+
     case 'cuba_havana':
     case 'us_eastern_dst':
     case 'cancun_fixed':
@@ -688,25 +1006,34 @@ export function calculateSolarPosition(params: SolarInputParameters): SolarCalcu
     }
   }
 
-  // 2. TEMPO SOLAR VERDADEIRO UTC (TST UTC em minutos)
-  const tstUtcRaw = utcMinutesTotal + (4 * longitude) + eotMinutes;
+  // 2. TEMPO SOLAR VERDADEIRO UTC (TST UTC em minutos - Tempo Solar Contínuo)
+  const tstUtcRaw = solarUtcMinutesTotal + (4 * longitude) + eotMinutes;
   const tstUtcNormalized = ((tstUtcRaw % 1440) + 1440) % 1440;
   const tstUtcFormatted = formatMinutesToTimeString(tstUtcNormalized);
 
-  // 3. HORA CIVIL LOCAL E TEMPO SOLAR LOCAL (LST LOCAL)
-  const localCivilMs = referenceDate.getTime() + (activeCivilOffset * 3600000);
+  // 3. HORA CIVIL LOCAL E TEMPO SOLAR LOCAL (LST LOCAL - Tempo Solar Contínuo)
+  const baseForLocalMs =
+    leapHourState === 2 && hourDwellMs > 0
+      ? rawUtcMs + 1 - 3600000 + hourDwellMs
+      : leapState === 2 && !(dwellMs > 0)
+        ? rawUtcMs - 1000
+        : rawUtcMs;
+  const localCivilMs = baseForLocalMs + (activeCivilOffset * 3600000);
   const localCivilDate = new Date(localCivilMs);
   
   const localCivilHours = localCivilDate.getUTCHours();
   const localCivilMins = localCivilDate.getUTCMinutes();
-  const localCivilSecs = localCivilDate.getUTCSeconds();
+  const localCivilSecVal = leapState === 1 ? 59 : localCivilDate.getUTCSeconds();
+  const localCivilSecs = leapState === 2 && leapHourState !== 2 ? 60 : localCivilSecVal;
+  const localCivilSecsStr =
+    leapState === 2 && leapHourState !== 2 ? '60' : String(localCivilSecVal).padStart(2, '0');
   const localCivilHourFraction = localCivilHours + (localCivilMins / 60) + (localCivilSecs / 3600);
-  const localCivilMinutesTotal = localCivilHourFraction * 60;
 
-  const lstLocalRaw = localCivilMinutesTotal + eotMinutes + (4 * (longitude - (15 * activeCivilOffset)));
+  const lstLocalRaw = solarUtcMinutesTotal + (4 * longitude) + eotMinutes;
   const lstLocalNormalized = ((lstLocalRaw % 1440) + 1440) % 1440;
   const lstLocalFormatted = formatMinutesToTimeString(lstLocalNormalized);
-  const localCivilFormatted = `${localCivilDate.getUTCFullYear()}-${(localCivilDate.getUTCMonth() + 1).toString().padStart(2, '0')}-${localCivilDate.getUTCDate().toString().padStart(2, '0')} ${formatMinutesToTimeString(localCivilMinutesTotal)}`;
+  const timeWithSecsStr = `${String(localCivilHours).padStart(2, '0')}:${String(localCivilMins).padStart(2, '0')}:${localCivilSecsStr}${leapHourState === 2 ? ' (HB)' : ''}`;
+  const localCivilFormatted = `${localCivilDate.getUTCFullYear()}-${(localCivilDate.getUTCMonth() + 1).toString().padStart(2, '0')}-${localCivilDate.getUTCDate().toString().padStart(2, '0')} ${timeWithSecsStr}`;
 
   // 4. MEIO-DIA SOLAR EM UTC (Solar Noon UTC)
   const solarNoonUtcMinutes = 720 - (4 * longitude) - eotMinutes;
@@ -717,7 +1044,7 @@ export function calculateSolarPosition(params: SolarInputParameters): SolarCalcu
   const solarNoonLocalFormatted = formatMinutesToTimeString(solarNoonLocalMinutes);
 
   // 5. ORIENTAÇÃO SOLAR 3D (Vetor de Luz Direcionada para Game Engine)
-  const apparentSunLongDeg = getApparentSunLongitudeDeg(referenceDate.getTime());
+  const apparentSunLongDeg = getApparentSunLongitudeDeg(solarContinuousMs);
   const apparentSunLongRad = apparentSunLongDeg * DEG2RAD;
   const declinationRad = Math.asin(
     Math.sin(axialTilt * DEG2RAD) * Math.sin(apparentSunLongRad)
@@ -773,24 +1100,61 @@ export function calculateSolarPosition(params: SolarInputParameters): SolarCalcu
     solarMotionLabel = 'Máxima ao Sul (LAT -) → Rumo a 0°';
   }
 
+  const isEquatorLocation = Math.abs(latitude) < 0.05;
   const hemisphereLabel: SeasonInfo['hemisphereLabel'] =
-    Math.abs(latitude) < 0.005
+    isEquatorLocation
       ? 'Linha do Equador (0°)'
       : latitude > 0
         ? 'Hemisfério Norte (LAT +)'
         : 'Hemisfério Sul (LAT -)';
 
-  const seasonName: AstronomicalSeasonName =
-    latitude < -0.005 ? southHemisphereSeason : northHemisphereSeason;
+  const isHighTiltEq = Math.abs(axialTilt) >= 45;
+  const isSunBeyond45 = Math.abs(declinationDeg) >= 44.999;
 
-  const nextSeasonName: AstronomicalSeasonName =
-    latitude < -0.005 ? nextSouthSeason : nextNorthSeason;
+  let seasonName: AstronomicalSeasonName =
+    latitude < -0.05 ? southHemisphereSeason : northHemisphereSeason;
 
-  // Cálculo do instante UTC exato da próxima transição e conversão para Hora Local e Dia XX-XX-XXXX
-  const { transitionUtcDate } = findNextSeasonTransitionUtc(referenceDate.getTime());
+  let nextSeasonName: AstronomicalSeasonName =
+    latitude < -0.05 ? nextSouthSeason : nextNorthSeason;
+
+  let transitionUtcDate = findNextSeasonTransitionUtc(referenceDate.getTime()).transitionUtcDate;
+
+  if (isEquatorLocation) {
+    if (isHighTiltEq) {
+      seasonName = isSunBeyond45 ? 'Inverno Equatorial' : 'Estação Equatorial';
+      const eqWinTrans = findNextDeclination45TransitionUtc(referenceDate.getTime(), axialTilt);
+      transitionUtcDate = eqWinTrans.transitionUtcDate;
+      nextSeasonName = eqWinTrans.enteringWinter ? 'Inverno Equatorial' : 'Estação Equatorial';
+      transitionEventName = eqWinTrans.enteringWinter
+        ? `Sol atinge ${eqWinTrans.targetDeclSign}45,00° (Início do Inverno Equatorial)`
+        : `Sol retorna abaixo de ${eqWinTrans.targetDeclSign}45,00° (Fim do Inverno Equatorial)`;
+    } else {
+      seasonName = 'Estação Equatorial';
+      nextSeasonName = 'Estação Equatorial';
+      transitionEventName =
+        Math.abs(axialTilt) < 0.01
+          ? 'Estação Equatorial Permanente (Eixo 0°)'
+          : `${transitionEventName} · Estação Equatorial`;
+    }
+  }
   let transitionOffsetHours = activeCivilOffset;
   const regionalCalendarIana = getIanaForSystemMode(timezoneSystemMode);
-  if (regionalCalendarIana) {
+  if (timezoneSystemMode === 'custom_own') {
+    const customTrans = resolveCustomOwnTimezoneOffset(
+      params.customOwnTimezone || loadStoredCustomTimezoneProfile(),
+      transitionUtcDate,
+      { lat: latitude, lon: longitude }
+    );
+    if (customTrans.matchedByCoverage === false) {
+      const noaaFallback = classifyNoaaTimezone(latitude, longitude);
+      transitionOffsetHours = getHistoricalTimezoneOffset(
+        noaaFallback.timeZoneId,
+        transitionUtcDate
+      ).offsetHours;
+    } else {
+      transitionOffsetHours = customTrans.offsetHours;
+    }
+  } else if (regionalCalendarIana) {
     transitionOffsetHours = getHistoricalTimezoneOffset(regionalCalendarIana, transitionUtcDate).offsetHours;
   } else if (timezoneSystemMode === 'noaa_official' && timeZoneId) {
     transitionOffsetHours = getHistoricalTimezoneOffset(timeZoneId, transitionUtcDate).offsetHours;
@@ -839,7 +1203,7 @@ export function calculateSolarPosition(params: SolarInputParameters): SolarCalcu
     },
   };
 
-  let subsolarLon = -((utcMinutesTotal + eotMinutes - 720) / 4);
+  let subsolarLon = -((solarUtcMinutesTotal + eotMinutes - 720) / 4);
   while (subsolarLon > 180) subsolarLon -= 360;
   while (subsolarLon < -180) subsolarLon += 360;
   const subsolarLat = declinationDeg;
@@ -1134,6 +1498,10 @@ export function calculateSolarPosition(params: SolarInputParameters): SolarCalcu
     dayOfYear,
     utcHourFraction,
     localCivilHourFraction,
+    leapSecondState: leapState,
+    leapHourState,
+    leapHourDwellMs: hourDwellMs,
+    utcTimeFormatted,
     timezoneSystemMode,
     timezoneSystemDescription,
     specialClockDisplay,
@@ -1173,13 +1541,25 @@ export function calculateSolarPosition(params: SolarInputParameters): SolarCalcu
   };
 }
 
+export interface FormulaClimateContext {
+  liveWeather?: LiveWeatherTelemetry;
+  weatherMode?: WeatherConditionId;
+  activeWeatherCondition?: Exclude<WeatherConditionId, 'real'>;
+  locationName?: string;
+  geoFeatureId?: GeoFeatureId;
+  geoFeatureName?: string;
+}
+
 /**
- * Returns formatted mathematical breakdown of each of the 6 steps for UI display
+ * Returns formatted mathematical breakdown of all 7 solar & thermal-climate steps for UI display
  */
-export function getFormulaStepBreakdown(params: SolarInputParameters, result: SolarCalculationResult): FormulaStepDetails[] {
+export function getFormulaStepBreakdown(
+  params: SolarInputParameters,
+  result: SolarCalculationResult,
+  climateContext?: FormulaClimateContext
+): FormulaStepDetails[] {
   const { latitude, longitude, axialTilt } = params;
   const {
-    dayOfYear,
     equationOfTimeMinutes,
     tstUtcMinutes,
     tstUtcFormatted,
@@ -1217,6 +1597,49 @@ export function getFormulaStepBreakdown(params: SolarInputParameters, result: So
   const obliqComponentMinutes = 4 * RAD2DEG * (obliquityFactorY * Math.sin(2 * geomMeanLongSunRad));
   const eccComponentMinutes = 4 * RAD2DEG * (-2 * earthOrbitEccentricity * Math.sin(geomMeanAnomalySunRad));
   const higherOrderMinutes = equationOfTimeMinutes - obliqComponentMinutes - eccComponentMinutes;
+
+  // Resolve Step 7 Climate & Thermal Physics (live telemetry or physical synthesis fallback)
+  const fallbackRawWeather =
+    climateContext?.liveWeather ||
+    synthesizeClimateWeather(
+      latitude,
+      longitude,
+      params.referenceDate,
+      solarAltitudeDeg,
+      declinationDeg,
+      axialTilt,
+      {
+        geoFeatureId: climateContext?.geoFeatureId,
+        placeName: climateContext?.locationName,
+      }
+    );
+  const effClimate = fallbackRawWeather.apparentBreakdown
+    ? fallbackRawWeather
+    : computeIntegratedClimateReport({
+        rawWeather: fallbackRawWeather,
+        weatherMode: climateContext?.weatherMode || 'real',
+        latitude,
+        longitude,
+        referenceDate: params.referenceDate,
+        solarAltitudeDeg,
+        declinationDeg,
+        axialTiltDeg: axialTilt,
+        localCivilHourFraction: result.localCivilHourFraction,
+        geoFeatureId: climateContext?.geoFeatureId,
+        placeName: climateContext?.locationName,
+      });
+
+  const ab = effClimate.apparentBreakdown!;
+  const tr = effClimate.trendInfo;
+  const condMeta = getWeatherMeta(climateContext?.activeWeatherCondition || effClimate.conditionId);
+  const fmtS = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}°C`;
+  const qDaily = ab.dailyInsolationQ ?? computeDailyMeanInsolation(latitude, declinationDeg);
+  const locDisplay =
+    climateContext?.locationName ||
+    classifyNoaaTimezone(latitude, longitude).locationName ||
+    `${latitude.toFixed(2)}°, ${longitude.toFixed(2)}°`;
+  const tiltCauseTxt =
+    ab.tiltCausesSummary || buildTiltCausesSummary(latitude, axialTilt, declinationDeg, ab.tiltAnomalyC);
 
   return [
     {
@@ -1318,5 +1741,359 @@ export function getFormulaStepBreakdown(params: SolarInputParameters, result: So
       },
       description: 'Gera o vetor de direção unitário e a transição atmosférica contínua fotorrealista (espalhamento de Rayleigh/Mie, brilho no horizonte, Cinturão de Vênus e campo estelar cintilante) para renderizadores de jogos e simulações.',
     },
+    {
+      title: '7. Temperatura, Sensação Térmica, Climas & Causas pela Inclinação (ε) e Localização',
+      formulaRaw:
+        `// 1. Insolação Solar Diária na Localização (φ, λ) pela Inclinação da Terra (ε):\n` +
+        `δ = arcsin(sin(ε) · sin(L☉))   |   H₀ = arccos(-tan(φ)·tan(δ))\n` +
+        `Q(φ, δ) = (1 / π) · [H₀·sin(φ)·sin(δ) + cos(φ)·cos(δ)·sin(H₀)]\n\n` +
+        `// 2. Perfil Térmico da Localização (Elevação, Correntes Marítimas & Bioma):\n` +
+        `ΔT_Local = (-0.0065 · Elevação_m) + ΔCorrentes_Marítimas(φ, λ) + ΔBioma(${climateContext?.geoFeatureName || 'Local'})\n\n` +
+        `// 3. Efeito Climático da Inclinação Axial (ε vs 23.44° + Memória Sazonal 28d):\n` +
+        `ΔT_Inclinação(ε) = 62 · (1 + 0.45·sin²φ) · [0.55·(Q(ε) - Q(23.44°)) + 0.45·ΔQ_28d]\n\n` +
+        `// 4. Temperatura do Ar Integrada ("Soma Física" Completa):\n` +
+        `T_Ar = T_Base(Local) + ΔT_Inclinação(ε) + ΔT_Tendência + ΔT_Eclipse + ΔT_AltVoo + ΔT_CondiçãoClima\n\n` +
+        `// 5. Sensação Térmica ("Somado Tudo" — UTCI / Steadman / Wind Chill / Heat Index):\n` +
+        `Ts = T_Ar + ΔVento + ΔUmidade + ΔRadiaçãoSolar(W/m², Albedo) + ΔPrecipitação + ΔPressão_Tendência`,
+      formulaEvaluated:
+        `T_Ar = ${ab.airBaseC.toFixed(1)} ${fmtS(ab.tiltAnomalyC)} (ε) ${fmtS(ab.trendDeltaC)} (Tend.) ${fmtS(ab.eclipseDeltaC)} (Ecl.) ${fmtS(ab.altitudeDeltaC)} (Voo) ${fmtS(ab.weatherCondDeltaC)} (Clima) = ${ab.totalTempC.toFixed(1)}°C  |  ` +
+        `Sensação Térmica = ${ab.totalTempC.toFixed(1)} ${fmtS(ab.windChillC)} ${fmtS(ab.humidityHeatC)} ${fmtS(ab.solarRadiationC)} ${fmtS(ab.precipCoolingC)} ${fmtS(ab.pressureTrendC)} = ${ab.totalFeelsLikeC.toFixed(1)}°C`,
+      variables: {
+        'Localização & Zona_Climática': `${locDisplay} (${latitude.toFixed(2)}°, ${longitude.toFixed(2)}°) · ${ab.climateZoneLabel || 'Clima Local'}`,
+        'Elevação & Fator_Geográfico': `${ab.terrainElevationM ?? 0} m · ΔT_Local=${fmtS(ab.locationGeoDeltaC ?? 0)} [Mar/Corr. ${fmtS(ab.locationMaritimeDeltaC ?? 0)} · Bioma ${fmtS(ab.locationBiomeDeltaC ?? 0)}]`,
+        'Insolação_Diária_Q(φ,δ)': `${qDaily.toFixed(3)} (Topo da Atmosfera · ε=${axialTilt.toFixed(2)}°, δ=${declinationDeg.toFixed(2)}°)`,
+        'Inclinação_Axial_ε & Causas': tiltCauseTxt,
+        'Regime & Tendências_Climáticas': tr
+          ? `${tr.tiltRegimeLabel} | ${tr.hourlyLabel} | ${tr.seasonalLabel} | ${tr.barometricLabel}`
+          : `Inclinação ${axialTilt.toFixed(2)}°`,
+        'Clima_Ativo & Atmosfera': `${condMeta.icon} ${condMeta.label} · Nuvens ${effClimate.cloudCoverPct}% · Vento ${effClimate.windSpeedKmh} km/h · Umid. ${effClimate.humidityPct}% · Chuva ${effClimate.precipMm} mm/h · ${effClimate.pressureHpa} hPa · ${effClimate.solarIrradianceWm2 ?? 0} W/m²`,
+        'Temperatura_do_Ar_Soma (Ta)': `${ab.totalTempC.toFixed(1)}°C [Base ${ab.airBaseC.toFixed(1)} | ε ${fmtS(ab.tiltAnomalyC)} | Tend. ${fmtS(ab.trendDeltaC)} | Eclipse ${fmtS(ab.eclipseDeltaC)} | Voo ${fmtS(ab.altitudeDeltaC)} | Clima ${fmtS(ab.weatherCondDeltaC)}]`,
+        'Sensação_Térmica_Total (Ts)': `${ab.totalFeelsLikeC.toFixed(1)}°C [Ta ${ab.totalTempC.toFixed(1)} | Vento ${fmtS(ab.windChillC)} | Umid. ${fmtS(ab.humidityHeatC)} | Sol ${fmtS(ab.solarRadiationC)} | Chuva/Neve ${fmtS(ab.precipCoolingC)} | Pressão ${fmtS(ab.pressureTrendC)}]`,
+      },
+      description:
+        `Integra a temperatura pela localização geográfica (elevação do terreno -6,5°C/km, correntes oceânicas, continentalidade e bioma), pela Inclinação da Terra (ε = ${axialTilt.toFixed(2)}° definindo trópicos ±${Math.abs(axialTilt).toFixed(1)}°, círculos polares ±${Math.max(0, 90 - Math.abs(axialTilt)).toFixed(1)}°, estações, ventos e tempestades), tendências horária/sazonal/secular, eclipse, altitude de voo e todas as 17 condições climáticas com a Sensação Térmica somada.`,
+    },
   ];
 }
+
+export interface CivilClockTransitionProtocolState {
+  isInProtocol: boolean;
+  phase: 'normal' | 'adjusting' | 'ready_dark' | 'completed_lit';
+  lightsOff: boolean;
+  secondsToTransition: number;
+  deltaMinutes: number;
+  appliedShiftMinutes: number;
+  statusLabel: string;
+  transitionUtcMs?: number;
+  // Internal Belfry / Clock-Room Chime & Strike Mechanism Protocol:
+  // - Minute 00 civil change: shuts down for maintenance/adaptation 52m30s..48m00s before changeover
+  // - 30-min civil difference: shuts down for maintenance/adaptation 10m00s..5m00s before changeover
+  // - Outside that maintenance window: 100% ON (including during -5m..0m dial readjustment!)
+  internalSystemActive: boolean;
+  internalMaintenanceOff: boolean;
+  internalWindowKind: 'none' | 'minute_00' | 'delta_30';
+  internalAppliedShiftMinutes: number;
+  internalAdaptationProgress: number;
+  internalStatusLabel: string;
+}
+
+const bigBenProtoProbeCache: {
+  tz: string;
+  probeAtMs: number;
+  transitionUtcMs: number | null;
+  deltaMinutes: number;
+  recentDoneUtcMs: number | null;
+  recentDeltaMin: number;
+} = {
+  tz: '',
+  probeAtMs: -Infinity,
+  transitionUtcMs: null,
+  deltaMinutes: 0,
+  recentDoneUtcMs: null,
+  recentDeltaMin: 0,
+};
+
+function resolveEffectiveCivilTransitionTz(
+  timeZoneId?: string,
+  timezoneSystemMode?: TimezoneSystemMode,
+  autoHistoricalTimezone = true
+): string | null {
+  if (timezoneSystemMode === 'custom_own') return 'CustomOwn';
+  const mapped = timezoneSystemMode ? getIanaForSystemMode(timezoneSystemMode) : undefined;
+  if (mapped) return mapped;
+  if (timezoneSystemMode && timezoneSystemMode !== 'noaa_official') {
+    return null;
+  }
+  if (!autoHistoricalTimezone || !timeZoneId) return null;
+  if (
+    timeZoneId === 'UTC' ||
+    timeZoneId === 'Custom' ||
+    timeZoneId === 'TAI' ||
+    timeZoneId === 'TT/TDT' ||
+    timeZoneId === 'BMT/Swatch' ||
+    timeZoneId === 'Astronomical/LMST' ||
+    timeZoneId === 'Historical/Decimal10h' ||
+    timeZoneId.startsWith('Etc/') ||
+    timeZoneId.startsWith('Solar/') ||
+    timeZoneId.startsWith('NATO/') ||
+    timeZoneId.startsWith('Standard/') ||
+    timeZoneId.startsWith('PermDST/')
+  ) {
+    return null;
+  }
+  return timeZoneId;
+}
+
+/**
+ * Evaluates Big Ben's real-world civil timezone transition protocol:
+ * 1. Exterior Dial Lights & Clock Hands (-5m -> -2m -> 0m):
+ *    - 5 minutes before transition: lights turn OFF and clock hands start smoothly adjusting by deltaMinutes
+ *    - 2 minutes before transition: hand readjustment finishes and holds on the new shifted time (lights still OFF)
+ *    - Exact transition moment (0s): lights turn BACK ON seamlessly on the new civil offset
+ * 2. Internal Chime & Strike Mechanism (Westminster Quarters & Big Ben Hour Bell):
+ *    - Minute 00 changeover: shuts down for maintenance & hour-wheel adaptation between 52m30s and 48m00s before changeover
+ *    - 30-min difference changeover: shuts down for maintenance & adaptation between 10m00s and 5m00s before changeover
+ *    - Outside that maintenance window: remains 100% ON (even during -5m..0m dial readjustment)
+ */
+export function evaluateCivilClockTransitionProtocol(
+  referenceDate: Date,
+  timeZoneId?: string,
+  timezoneSystemMode?: TimezoneSystemMode,
+  autoHistoricalTimezone = true,
+  customProfile?: CustomOwnTimezoneProfile,
+  coords?: { lat: number; lon: number }
+): CivilClockTransitionProtocolState {
+  const effectiveTz = resolveEffectiveCivilTransitionTz(
+    timeZoneId,
+    timezoneSystemMode,
+    autoHistoricalTimezone
+  );
+  if (!effectiveTz) {
+    return {
+      isInProtocol: false,
+      phase: 'normal',
+      lightsOff: false,
+      secondsToTransition: Infinity,
+      deltaMinutes: 0,
+      appliedShiftMinutes: 0,
+      statusLabel: 'Horário Civil Normal',
+      internalSystemActive: true,
+      internalMaintenanceOff: false,
+      internalWindowKind: 'none',
+      internalAppliedShiftMinutes: 0,
+      internalAdaptationProgress: 0,
+      internalStatusLabel: '✅ Sistema Interno 100% Ligado',
+    };
+  }
+
+  const activeCustomProfile =
+    effectiveTz === 'CustomOwn' ? customProfile || loadStoredCustomTimezoneProfile() : undefined;
+  const resolvedCustomCoords =
+    effectiveTz === 'CustomOwn'
+      ? resolveCustomOwnTimezoneOffset(activeCustomProfile, referenceDate, coords)
+      : undefined;
+  const customMatchedHere =
+    effectiveTz === 'CustomOwn' ? resolvedCustomCoords?.matchedByCoverage !== false : false;
+  const fallbackNoaaTz =
+    effectiveTz === 'CustomOwn' && !customMatchedHere && coords
+      ? classifyNoaaTimezone(coords.lat, coords.lon).timeZoneId
+      : effectiveTz;
+  const cacheTzKey =
+    effectiveTz === 'CustomOwn' && activeCustomProfile
+      ? customMatchedHere
+        ? `CustomOwn:${resolvedCustomCoords?.matchedProfileId || activeCustomProfile.id}:${activeCustomProfile.updatedAt}:${coords ? `${coords.lat.toFixed(2)},${coords.lon.toFixed(2)}` : ''}`
+        : `CustomOwnFallback:${fallbackNoaaTz}`
+      : effectiveTz;
+  const readOffsetForProto = (dt: Date): number =>
+    effectiveTz === 'CustomOwn'
+      ? customMatchedHere
+        ? resolveCustomOwnTimezoneOffset(activeCustomProfile, dt, coords).offsetHours
+        : getHistoricalTimezoneOffset(fallbackNoaaTz, dt).offsetHours
+      : getHistoricalTimezoneOffset(effectiveTz, dt).offsetHours;
+
+  const nowMs = referenceDate.getTime();
+  const needsReprobe =
+    bigBenProtoProbeCache.tz !== cacheTzKey ||
+    Math.abs(nowMs - bigBenProtoProbeCache.probeAtMs) > 600 ||
+    (bigBenProtoProbeCache.transitionUtcMs !== null && nowMs >= bigBenProtoProbeCache.transitionUtcMs);
+
+  if (needsReprobe) {
+    bigBenProtoProbeCache.tz = cacheTzKey;
+    bigBenProtoProbeCache.probeAtMs = nowMs;
+
+    const LOOKAHEAD_MS = 3_300_000; // 55 minutes ahead so -52m30s window is always detected
+    const offNow = readOffsetForProto(new Date(nowMs));
+    const offFuture = readOffsetForProto(new Date(nowMs + LOOKAHEAD_MS));
+    const offPast = readOffsetForProto(new Date(nowMs - 20_000));
+
+    if (Math.abs(offFuture - offNow) > 0.0002) {
+      let lo = nowMs;
+      let hi = nowMs + LOOKAHEAD_MS;
+      for (let iter = 0; iter < 18; iter++) {
+        const mid = Math.floor((lo + hi) / 2);
+        const midOff = readOffsetForProto(new Date(mid));
+        if (Math.abs(midOff - offNow) <= 0.0002) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      const snapped =
+        Math.abs(hi - Math.round(hi / 60000) * 60000) <= 2500
+          ? Math.round(hi / 60000) * 60000
+          : hi;
+      bigBenProtoProbeCache.transitionUtcMs = snapped;
+      bigBenProtoProbeCache.deltaMinutes = Math.round((offFuture - offNow) * 60);
+    } else {
+      bigBenProtoProbeCache.transitionUtcMs = null;
+      bigBenProtoProbeCache.deltaMinutes = 0;
+    }
+
+    if (Math.abs(offNow - offPast) > 0.0002) {
+      let lo = nowMs - 20_000;
+      let hi = nowMs;
+      for (let iter = 0; iter < 10; iter++) {
+        const mid = Math.floor((lo + hi) / 2);
+        const midOff = readOffsetForProto(new Date(mid));
+        if (Math.abs(midOff - offPast) <= 0.0002) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      bigBenProtoProbeCache.recentDoneUtcMs = hi;
+      bigBenProtoProbeCache.recentDeltaMin = Math.round((offNow - offPast) * 60);
+    } else if (
+      bigBenProtoProbeCache.recentDoneUtcMs !== null &&
+      (nowMs < bigBenProtoProbeCache.recentDoneUtcMs ||
+        nowMs - bigBenProtoProbeCache.recentDoneUtcMs > 20_000)
+    ) {
+      bigBenProtoProbeCache.recentDoneUtcMs = null;
+      bigBenProtoProbeCache.recentDeltaMin = 0;
+    }
+  }
+
+  const transMs = bigBenProtoProbeCache.transitionUtcMs;
+  const deltaMin = bigBenProtoProbeCache.deltaMinutes;
+  const deltaText = deltaMin >= 0 ? `+${deltaMin} min` : `${deltaMin} min`;
+
+  // Compute Internal Chime & Strike Mechanism State
+  let internalSystemActive = true;
+  let internalMaintenanceOff = false;
+  let internalWindowKind: 'none' | 'minute_00' | 'delta_30' = 'none';
+  let internalAppliedShiftMinutes = 0;
+  let internalAdaptationProgress = 0;
+  let internalStatusLabel = '✅ Sistema Interno 100% Ligado';
+
+  if (transMs !== null && deltaMin !== 0) {
+    const secTo = (transMs - nowMs) / 1000;
+    const isThirtyMinDiff = Math.abs((Math.abs(deltaMin) % 60) - 30) <= 2;
+    const maintStartSec = isThirtyMinDiff ? 10 * 60 : 52 * 60 + 30;
+    const maintEndSec = isThirtyMinDiff ? 5 * 60 : 48 * 60;
+    internalWindowKind = isThirtyMinDiff ? 'delta_30' : 'minute_00';
+
+    if (secTo <= maintStartSec && secTo >= maintEndSec) {
+      internalMaintenanceOff = true;
+      internalSystemActive = false;
+      internalAdaptationProgress = Math.max(
+        0,
+        Math.min(1, (maintStartSec - secTo) / (maintStartSec - maintEndSec))
+      );
+      internalAppliedShiftMinutes = deltaMin * internalAdaptationProgress;
+      const winDesc = isThirtyMinDiff ? '10m–5m' : '52m30s–48m';
+      internalStatusLabel = `🔧 Manutenção Interna (${winDesc}): Sinos Desligados · Adaptando ${deltaText}`;
+    } else if (secTo < maintEndSec && secTo > 0) {
+      internalMaintenanceOff = false;
+      internalSystemActive = true;
+      internalAdaptationProgress = 1;
+      internalAppliedShiftMinutes = deltaMin;
+      internalStatusLabel = `✅ Sistema Interno 100% Ligado (Adaptado para ${deltaText})`;
+    }
+  }
+
+  if (transMs !== null) {
+    const secTo = (transMs - nowMs) / 1000;
+
+    if (secTo <= 300 && secTo > 120) {
+      const progress = Math.max(0, Math.min(1, (300 - secTo) / 180));
+      return {
+        isInProtocol: true,
+        phase: 'adjusting',
+        lightsOff: true,
+        secondsToTransition: secTo,
+        deltaMinutes: deltaMin,
+        appliedShiftMinutes: deltaMin * progress,
+        statusLabel: `🌑 Luzes Apagadas · Reajustando ponteiros (${deltaText})`,
+        transitionUtcMs: transMs,
+        internalSystemActive,
+        internalMaintenanceOff,
+        internalWindowKind,
+        internalAppliedShiftMinutes,
+        internalAdaptationProgress,
+        internalStatusLabel,
+      };
+    }
+
+    if (secTo <= 120 && secTo > 0) {
+      return {
+        isInProtocol: true,
+        phase: 'ready_dark',
+        lightsOff: true,
+        secondsToTransition: secTo,
+        deltaMinutes: deltaMin,
+        appliedShiftMinutes: deltaMin,
+        statusLabel: `🔧 Ajuste ${deltaText} concluído (-2 min) · Aguardando ligação das luzes`,
+        transitionUtcMs: transMs,
+        internalSystemActive,
+        internalMaintenanceOff,
+        internalWindowKind,
+        internalAppliedShiftMinutes,
+        internalAdaptationProgress,
+        internalStatusLabel,
+      };
+    }
+  }
+
+  if (
+    bigBenProtoProbeCache.recentDoneUtcMs !== null &&
+    nowMs >= bigBenProtoProbeCache.recentDoneUtcMs &&
+    nowMs - bigBenProtoProbeCache.recentDoneUtcMs <= 18_000
+  ) {
+    const d = bigBenProtoProbeCache.recentDeltaMin;
+    const doneDeltaText = d >= 0 ? `+${d} min` : `${d} min`;
+    return {
+      isInProtocol: false,
+      phase: 'completed_lit',
+      lightsOff: false,
+      secondsToTransition: 0,
+      deltaMinutes: d,
+      appliedShiftMinutes: 0,
+      statusLabel: `💡 Mudança (${doneDeltaText}) aplicada · Luzes do Big Ben religadas!`,
+      transitionUtcMs: bigBenProtoProbeCache.recentDoneUtcMs,
+      internalSystemActive: true,
+      internalMaintenanceOff: false,
+      internalWindowKind: 'none',
+      internalAppliedShiftMinutes: 0,
+      internalAdaptationProgress: 0,
+      internalStatusLabel: `✅ Sistema Interno 100% Ligado (${doneDeltaText} aplicado)`,
+    };
+  }
+
+  return {
+    isInProtocol: false,
+    phase: 'normal',
+    lightsOff: false,
+    secondsToTransition: transMs !== null ? (transMs - nowMs) / 1000 : Infinity,
+    deltaMinutes: bigBenProtoProbeCache.deltaMinutes,
+    appliedShiftMinutes: 0,
+    statusLabel: 'Horário Civil Normal',
+    transitionUtcMs: transMs ?? undefined,
+    internalSystemActive,
+    internalMaintenanceOff,
+    internalWindowKind,
+    internalAppliedShiftMinutes,
+    internalAdaptationProgress,
+    internalStatusLabel,
+  };
+}
+

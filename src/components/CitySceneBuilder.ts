@@ -1,4 +1,15 @@
 import * as THREE from 'three';
+import { BuildingInteriorArchetype, EnterableBuildingTarget } from '../types/solar';
+import { createExteriorFireEscapeGroup } from './BuildingInteriorBuilder';
+import {
+  animateHyperRealisticHuman,
+  createHumanGeometryPool,
+  createHyperRealisticHumanMesh,
+  HumanBehaviorMode,
+  HumanHairStyle,
+  humanWalkSpeedFromSeed,
+  HyperRealisticHumanActor,
+} from './RealisticHumanBuilder';
 
 export interface CityObstacleBox {
   minX: number;
@@ -17,6 +28,8 @@ export interface TrafficSignalState {
 export interface CitySceneHandle {
   cityGroup: THREE.Group;
   obstacles: CityObstacleBox[];
+  enterableBuildings?: EnterableBuildingTarget[];
+  enterableMeshes?: THREE.Object3D[];
   updateCityState: (
     solarAltitudeDeg: number,
     elapsedSec: number,
@@ -59,11 +72,7 @@ interface CarInstance {
 }
 
 interface PedestrianInstance {
-  group: THREE.Group;
-  leftLeg: THREE.Mesh;
-  rightLeg: THREE.Mesh;
-  leftArm: THREE.Mesh;
-  rightArm: THREE.Mesh;
+  human: HyperRealisticHumanActor;
   axis: 'ns' | 'ew';
   sign: 1 | -1;
   fixedCoord: number;
@@ -73,6 +82,16 @@ interface PedestrianInstance {
   loopHalfLen: number;
   crossZoneMin: number;
   crossZoneMax: number;
+  minBound?: number;
+  maxBound?: number;
+  bounceBack?: boolean;
+  phaseOffset: number;
+}
+
+interface StationaryPersonActor {
+  human: HyperRealisticHumanActor;
+  mode: HumanBehaviorMode;
+  phaseOffset: number;
 }
 
 function createRoadAndSidewalkTexture(variant: CityVariant, maxAnisotropy: number): THREE.CanvasTexture {
@@ -1039,107 +1058,127 @@ export function buildCityScene(
   }
 
   // =========================================================================
-  // 7. ANIMATED 3D PEDESTRIANS + CAFÉS + BENCHES (CIDADE DE PESSOAS)
+  // 7. HYPER-REALISTIC 3D PEDESTRIANS (BOTH CIDADE DE CARROS & CIDADE DE PESSOAS)
   // =========================================================================
+  const humanPool = createHumanGeometryPool();
   const pedestrians: PedestrianInstance[] = [];
+  const stationaryPeople: StationaryPersonActor[] = [];
 
-  if (!isCarsCity) {
-    // Pedestrian skin, hair & clothing materials
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xe6b89c, roughness: 0.72 });
-    const trouserMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 });
-    const shirtColors = [0xef4444, 0x3b82f6, 0x10b981, 0xf59e0b, 0xec4899, 0xf8fafc, 0x8b5cf6];
-    const shirtMats = shirtColors.map((col) => {
-      const m = new THREE.MeshStandardMaterial({ color: col, roughness: 0.78 });
-      materialsToDispose.push(m);
-      return m;
+  const shirtPalette = [0xef4444, 0x3b82f6, 0x10b981, 0xf59e0b, 0xec4899, 0xe2e8f0, 0x8b5cf6, 0x0f766e];
+  const hairPool: HumanHairStyle[] = ['short', 'long', 'bun', 'headband'];
+
+  const addWalker = (
+    idx: number,
+    axis: 'ns' | 'ew',
+    sign: 1 | -1,
+    fixedCoord: number,
+    pos: number,
+    speed: number,
+    shirtIdx: number,
+    opts?: { yBase?: number; minBound?: number; maxBound?: number; bounceBack?: boolean }
+  ) => {
+    const human = createHyperRealisticHumanMesh(humanPool, {
+      seed: 20 + idx * 11,
+      shirtHex: shirtPalette[shirtIdx % shirtPalette.length],
+      hairStyle: hairPool[idx % hairPool.length],
+      hasBackpack: idx % 4 === 0,
+      castShadow: !isSoftwareGl && idx < 10,
     });
-    materialsToDispose.push(skinMat, trouserMat);
+    const yBase = opts?.yBase ?? 0;
+    if (axis === 'ns') {
+      human.root.rotation.y = sign === 1 ? 0 : Math.PI;
+      human.root.position.set(fixedCoord, yBase, pos);
+    } else {
+      human.root.rotation.y = sign === 1 ? Math.PI / 2 : -Math.PI / 2;
+      human.root.position.set(pos, yBase, fixedCoord);
+    }
 
-    const headGeo = new THREE.SphereGeometry(0.16, 10, 10);
-    const torsoGeo = new THREE.BoxGeometry(0.38, 0.56, 0.22);
-    const legGeo = new THREE.BoxGeometry(0.14, 0.62, 0.16);
-    const armGeo = new THREE.BoxGeometry(0.11, 0.48, 0.12);
-    geometriesToDispose.push(headGeo, torsoGeo, legGeo, armGeo);
+    cityGroup.add(human.root);
+    pedestrians.push({
+      human,
+      axis,
+      sign,
+      fixedCoord,
+      pos,
+      speed,
+      walkPhase: Math.abs(pos) * 0.7,
+      loopHalfLen: 46,
+      crossZoneMin: 27.5,
+      crossZoneMax: 34.5,
+      minBound: opts?.minBound,
+      maxBound: opts?.maxBound,
+      bounceBack: opts?.bounceBack,
+      phaseOffset: idx * 0.85,
+    });
+  };
 
-    const addPedestrian = (
-      axis: 'ns' | 'ew',
-      sign: 1 | -1,
-      fixedCoord: number,
-      pos: number,
-      speed: number,
-      shirtIdx: number
-    ) => {
-      const pGroup = new THREE.Group();
-      const torso = new THREE.Mesh(torsoGeo, shirtMats[shirtIdx % shirtMats.length]);
-      torso.position.y = 0.94;
-      torso.castShadow = !isSoftwareGl;
-      pGroup.add(torso);
-
-      const head = new THREE.Mesh(headGeo, skinMat);
-      head.position.y = 1.42;
-      head.castShadow = !isSoftwareGl;
-      pGroup.add(head);
-
-      const leftLeg = new THREE.Mesh(legGeo, trouserMat);
-      leftLeg.position.set(-0.1, 0.34, 0);
-      pGroup.add(leftLeg);
-
-      const rightLeg = new THREE.Mesh(legGeo, trouserMat);
-      rightLeg.position.set(0.1, 0.34, 0);
-      pGroup.add(rightLeg);
-
-      const leftArm = new THREE.Mesh(armGeo, shirtMats[shirtIdx % shirtMats.length]);
-      leftArm.position.set(-0.26, 0.92, 0);
-      pGroup.add(leftArm);
-
-      const rightArm = new THREE.Mesh(armGeo, shirtMats[shirtIdx % shirtMats.length]);
-      rightArm.position.set(0.26, 0.92, 0);
-      pGroup.add(rightArm);
-
-      if (axis === 'ns') {
-        pGroup.rotation.y = sign === 1 ? 0 : Math.PI;
-        pGroup.position.set(fixedCoord, 0, pos);
-      } else {
-        pGroup.rotation.y = sign === 1 ? Math.PI / 2 : -Math.PI / 2;
-        pGroup.position.set(pos, 0, fixedCoord);
-      }
-
-      cityGroup.add(pGroup);
-      pedestrians.push({
-        group: pGroup,
-        leftLeg,
-        rightLeg,
-        leftArm,
-        rightArm,
-        axis,
-        sign,
-        fixedCoord,
-        pos,
-        speed,
-        walkPhase: Math.abs(pos) * 0.7,
-        loopHalfLen: 46,
-        crossZoneMin: 27.5,
-        crossZoneMax: 34.5,
-      });
-    };
-
-    const pedConfigs: Array<{ axis: 'ns' | 'ew'; sign: 1 | -1; coord: number; pos: number; speed: number; shirt: number }> = [
-      { axis: 'ns', sign: 1, coord: -3.2, pos: -22, speed: 1.55, shirt: 0 },
-      { axis: 'ns', sign: 1, coord: -1.8, pos: 8, speed: 1.45, shirt: 1 },
-      { axis: 'ns', sign: -1, coord: 2.2, pos: 20, speed: 1.65, shirt: 2 },
-      { axis: 'ns', sign: -1, coord: 3.6, pos: -12, speed: 1.5, shirt: 3 },
-      { axis: 'ns', sign: 1, coord: -4.1, pos: 34, speed: 1.4, shirt: 4 },
-      { axis: 'ns', sign: -1, coord: 1.6, pos: -32, speed: 1.6, shirt: 5 },
-      { axis: 'ew', sign: 1, coord: 2.4, pos: -19, speed: 1.5, shirt: 6 },
-      { axis: 'ew', sign: 1, coord: 3.8, pos: 11, speed: 1.6, shirt: 0 },
-      { axis: 'ew', sign: -1, coord: -2.2, pos: 22, speed: 1.45, shirt: 1 },
-      { axis: 'ew', sign: -1, coord: -3.7, pos: -11, speed: 1.55, shirt: 2 },
-      { axis: 'ew', sign: 1, coord: 1.5, pos: -34, speed: 1.5, shirt: 3 },
-      { axis: 'ew', sign: -1, coord: -1.5, pos: 33, speed: 1.6, shirt: 4 },
-      { axis: 'ns', sign: 1, coord: 4.1, pos: -4, speed: 1.35, shirt: 5 },
-      { axis: 'ew', sign: 1, coord: -3.9, pos: -5, speed: 1.4, shirt: 6 },
+  if (isCarsCity) {
+    // Sidewalk pedestrians strolling safely along all 4 outer urban blocks (y = 0.10m curb)
+    const carSidewalkWalkers: Array<{
+      axis: 'ns' | 'ew';
+      sign: 1 | -1;
+      coord: number;
+      pos: number;
+      minB: number;
+      maxB: number;
+      shirt: number;
+    }> = [
+      { axis: 'ns', sign: 1, coord: -12.0, pos: -24, minB: -29, maxB: -12.5, shirt: 0 },
+      { axis: 'ns', sign: -1, coord: 12.0, pos: -16, minB: -29, maxB: -12.5, shirt: 2 },
+      { axis: 'ns', sign: 1, coord: -12.0, pos: 18, minB: 12.5, maxB: 29, shirt: 4 },
+      { axis: 'ns', sign: -1, coord: 12.0, pos: 25, minB: 12.5, maxB: 29, shirt: 6 },
+      { axis: 'ew', sign: 1, coord: -12.0, pos: -21, minB: -29, maxB: -12.5, shirt: 1 },
+      { axis: 'ew', sign: -1, coord: 12.0, pos: -14, minB: -29, maxB: -12.5, shirt: 3 },
+      { axis: 'ew', sign: 1, coord: -12.0, pos: 16, minB: 12.5, maxB: 29, shirt: 5 },
+      { axis: 'ew', sign: -1, coord: 12.0, pos: 24, minB: 12.5, maxB: 29, shirt: 7 },
     ];
-    pedConfigs.forEach((p) => addPedestrian(p.axis, p.sign, p.coord, p.pos, p.speed, p.shirt));
+    carSidewalkWalkers.forEach((w, idx) =>
+      addWalker(idx, w.axis, w.sign, w.coord, w.pos, humanWalkSpeedFromSeed(idx + 3, idx === 7), w.shirt, {
+        yBase: 0.1,
+        minBound: w.minB,
+        maxBound: w.maxB,
+        bounceBack: true,
+      })
+    );
+
+    // 2 Conversing sidewalk pairs outside highway corners
+    [
+      { x: -12.6, z: -14.8, yaw: 0.4, mode: 'idle_talk' as HumanBehaviorMode },
+      { x: -11.9, z: -14.0, yaw: 0.4 + Math.PI, mode: 'idle_talk' as HumanBehaviorMode },
+      { x: 12.4, z: 14.5, yaw: -2.4, mode: 'observe_sun' as HumanBehaviorMode },
+      { x: 11.7, z: 15.3, yaw: -2.4 + Math.PI, mode: 'idle_talk' as HumanBehaviorMode },
+    ].forEach((sp, idx) => {
+      const h = createHyperRealisticHumanMesh(humanPool, {
+        seed: 90 + idx * 13,
+        shirtHex: shirtPalette[(idx + 2) % shirtPalette.length],
+        hairStyle: hairPool[idx % hairPool.length],
+        hasPhoneCamera: idx === 2,
+      });
+      h.root.position.set(sp.x, 0.1, sp.z);
+      h.root.rotation.y = sp.yaw;
+      cityGroup.add(h.root);
+      stationaryPeople.push({ human: h, mode: sp.mode, phaseOffset: idx * 1.4 });
+    });
+  } else {
+    const pedConfigs: Array<{ axis: 'ns' | 'ew'; sign: 1 | -1; coord: number; pos: number; shirt: number }> = [
+      { axis: 'ns', sign: 1, coord: -3.2, pos: -22, shirt: 0 },
+      { axis: 'ns', sign: 1, coord: -1.8, pos: 8, shirt: 1 },
+      { axis: 'ns', sign: -1, coord: 2.2, pos: 20, shirt: 2 },
+      { axis: 'ns', sign: -1, coord: 3.6, pos: -12, shirt: 3 },
+      { axis: 'ns', sign: 1, coord: -4.1, pos: 34, shirt: 4 },
+      { axis: 'ns', sign: -1, coord: 1.6, pos: -32, shirt: 5 },
+      { axis: 'ew', sign: 1, coord: 2.4, pos: -19, shirt: 6 },
+      { axis: 'ew', sign: 1, coord: 3.8, pos: 11, shirt: 0 },
+      { axis: 'ew', sign: -1, coord: -2.2, pos: 22, shirt: 1 },
+      { axis: 'ew', sign: -1, coord: -3.7, pos: -11, shirt: 2 },
+      { axis: 'ew', sign: 1, coord: 1.5, pos: -34, shirt: 3 },
+      { axis: 'ew', sign: -1, coord: -1.5, pos: 33, shirt: 4 },
+      { axis: 'ns', sign: 1, coord: 4.1, pos: -4, shirt: 5 },
+      { axis: 'ew', sign: 1, coord: -3.9, pos: -5, shirt: 6 },
+    ];
+    pedConfigs.forEach((p, idx) =>
+      addWalker(idx, p.axis, p.sign, p.coord, p.pos, humanWalkSpeedFromSeed(idx + 5, idx % 6 === 5), p.shirt)
+    );
 
     // Park Benches & Outdoor Café Bistro Umbrellas on the pedestrian plazas
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7c4a2d, roughness: 0.85 });
@@ -1215,6 +1254,27 @@ export function buildCityScene(
 
       cityGroup.add(cafe);
       obstacles.push({ minX: x - 0.8, maxX: x + 0.8, minZ: z - 0.8, maxZ: z + 0.8 });
+    });
+
+    // Stationary seated/conversing plaza visitors at benches & cafés
+    [
+      { x: -5.8, z: -9.5, yaw: Math.PI / 2, mode: 'sit_rest' as HumanBehaviorMode },
+      { x: 5.8, z: 9.5, yaw: -Math.PI / 2, mode: 'sit_rest' as HumanBehaviorMode },
+      { x: -8.0, z: -15.3, yaw: 1.4, mode: 'idle_talk' as HumanBehaviorMode },
+      { x: -9.5, z: -15.0, yaw: -1.7, mode: 'idle_talk' as HumanBehaviorMode },
+      { x: 4.6, z: 4.4, yaw: -2.35, mode: 'observe_sun' as HumanBehaviorMode },
+      { x: -4.4, z: 4.6, yaw: 2.35, mode: 'record_camera' as HumanBehaviorMode },
+    ].forEach((sp, idx) => {
+      const h = createHyperRealisticHumanMesh(humanPool, {
+        seed: 140 + idx * 9,
+        shirtHex: shirtPalette[(idx + 1) % shirtPalette.length],
+        hairStyle: hairPool[idx % hairPool.length],
+        hasPhoneCamera: sp.mode === 'record_camera',
+      });
+      h.root.position.set(sp.x, 0.08, sp.z);
+      h.root.rotation.y = sp.yaw;
+      cityGroup.add(h.root);
+      stationaryPeople.push({ human: h, mode: sp.mode, phaseOffset: idx * 1.1 });
     });
   }
 
@@ -1314,7 +1374,33 @@ export function buildCityScene(
         { x: 16, z: 42, w: 8.0, d: 7.5, h: 15, styleIndex: 3, hasSetback: true },
       ];
 
-  buildingSpecs.forEach((b) => {
+  const enterableBuildings: EnterableBuildingTarget[] = [];
+  const enterableMeshes: THREE.Object3D[] = [];
+  const cityDoorFrameMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    metalness: 0.72,
+    roughness: 0.3,
+  });
+  const cityDoorGlassMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    metalness: 0.5,
+    roughness: 0.15,
+    emissive: 0xfef08a,
+    emissiveIntensity: 0.35,
+  });
+  materialsToDispose.push(cityDoorFrameMat, cityDoorGlassMat);
+
+  buildingSpecs.forEach((b, bIdx) => {
+    const buildingId = `${variant}-bldg-${bIdx}`;
+    const floors = Math.max(2, Math.min(14, Math.round(b.h / 3.2)));
+    const archetype: BuildingInteriorArchetype = isCarsCity
+      ? b.h >= 19
+        ? 'skyscraper_office'
+        : 'apartment_midrise'
+      : b.h >= 12
+        ? 'apartment_midrise'
+        : 'residential_house';
+
     const bGroup = new THREE.Group();
     bGroup.position.set(b.x, 0.08, b.z);
 
@@ -1326,7 +1412,25 @@ export function buildCityScene(
     lobby.position.y = lobbyH * 0.5;
     lobby.castShadow = true;
     lobby.receiveShadow = true;
+    lobby.userData.enterableBuildingId = buildingId;
     bGroup.add(lobby);
+    enterableMeshes.push(lobby);
+
+    // Double glass entrance portal facing the central avenue/plaza (z toward 0)
+    const doorDirZ = b.z < 0 ? 1 : -1;
+    const doorLocalZ = doorDirZ * ((b.d + 0.3) * 0.5 + 0.04);
+    const doorFrameGeo = new THREE.BoxGeometry(1.7, 1.85, 0.14);
+    const doorGlassGeo = new THREE.BoxGeometry(1.36, 1.65, 0.16);
+    geometriesToDispose.push(doorFrameGeo, doorGlassGeo);
+    const doorFrame = new THREE.Mesh(doorFrameGeo, cityDoorFrameMat);
+    doorFrame.position.set(0, 0.92, doorLocalZ);
+    doorFrame.userData.enterableBuildingId = buildingId;
+    bGroup.add(doorFrame);
+    const doorGlass = new THREE.Mesh(doorGlassGeo, cityDoorGlassMat);
+    doorGlass.position.set(0, 0.88, doorLocalZ + doorDirZ * 0.02);
+    doorGlass.userData.enterableBuildingId = buildingId;
+    bGroup.add(doorGlass);
+    enterableMeshes.push(doorFrame, doorGlass);
 
     const canopyGeo = new THREE.BoxGeometry(b.w + 0.75, 0.22, b.d + 0.75);
     geometriesToDispose.push(canopyGeo);
@@ -1345,7 +1449,9 @@ export function buildCityScene(
     shaft.position.y = lobbyH + mainH * 0.5;
     shaft.castShadow = true;
     shaft.receiveShadow = true;
+    shaft.userData.enterableBuildingId = buildingId;
     bGroup.add(shaft);
+    enterableMeshes.push(shaft);
 
     let topY = lobbyH + mainH;
 
@@ -1357,7 +1463,9 @@ export function buildCityScene(
       upper.position.y = topY + upperH * 0.5;
       upper.castShadow = true;
       upper.receiveShadow = true;
+      upper.userData.enterableBuildingId = buildingId;
       bGroup.add(upper);
+      enterableMeshes.push(upper);
 
       const ledgeGeo = new THREE.BoxGeometry(b.w + 0.2, 0.25, b.d + 0.2);
       geometriesToDispose.push(ledgeGeo);
@@ -1390,6 +1498,28 @@ export function buildCityScene(
       bGroup.add(beacon);
     }
 
+    // Visible steel exterior emergency fire escape staircase along building side
+    const fireEscape = createExteriorFireEscapeGroup({
+      buildingHeight: Math.min(b.h, lobbyH + mainH),
+      floors: Math.min(floors, 6),
+      scale: 0.9,
+      trackGeo: (g) => {
+        geometriesToDispose.push(g);
+        return g;
+      },
+      trackMat: (m) => {
+        materialsToDispose.push(m);
+        return m;
+      },
+    });
+    const escapeSide = b.x < 0 ? 1 : -1;
+    fireEscape.position.set(escapeSide * (b.w * 0.5 + 0.04), 0, 0);
+    if (escapeSide < 0) fireEscape.rotation.y = Math.PI;
+    bGroup.add(fireEscape);
+
+    bGroup.traverse((child) => {
+      child.userData.enterableBuildingId = buildingId;
+    });
     cityGroup.add(bGroup);
 
     const halfW = (b.w + 0.35) * 0.5;
@@ -1399,6 +1529,26 @@ export function buildCityScene(
       maxX: b.x + halfW,
       minZ: b.z - halfD,
       maxZ: b.z + halfD,
+    });
+
+    const buildingLabel = isCarsCity
+      ? `Torre Comercial #${bIdx + 1}`
+      : `Residencial & Comércio #${bIdx + 1}`;
+    enterableBuildings.push({
+      id: buildingId,
+      name: buildingLabel,
+      archetype,
+      floors,
+      doorWorldX: b.x,
+      doorWorldY: 0.08,
+      doorWorldZ: b.z + doorDirZ * (halfD + 0.85),
+      doorYaw: doorDirZ > 0 ? 0 : Math.PI,
+      footprintW: b.w,
+      footprintD: b.d,
+      cx: b.x,
+      cy: 0.08,
+      cz: b.z,
+      height: b.h,
     });
   });
 
@@ -1618,53 +1768,88 @@ export function buildCityScene(
       car.brakeMat.emissiveIntensity = isBraking ? 2.4 : 0.35;
     }
 
-    // 5. Advance Animated Pedestrians (Cidade De Pessoas)
+    // 5. Advance Animated Hyper-Realistic Pedestrians (True Walking Speeds & Crosswalk Stops)
     for (let i = 0; i < pedestrians.length; i++) {
       const p = pedestrians[i];
-      const absPos = Math.abs(p.pos);
-      // Pause politely just before perimeter shuttle street if signal perpendicular is green
-      const aboutToStepInRoad =
-        absPos >= p.crossZoneMin - 0.8 &&
-        absPos < p.crossZoneMin &&
-        ((p.pos * p.sign < 0 && p.pos < 0) || (p.pos * p.sign > 0 && p.pos > 0));
-      const crossSignalRed = p.axis === 'ns' ? ew === 'green' : ns === 'green';
+      let curSpeed = p.speed;
 
-      const curSpeed = aboutToStepInRoad && crossSignalRed ? 0 : p.speed;
-      p.pos += p.sign * curSpeed * deltaSec;
+      if (p.bounceBack && p.minBound !== undefined && p.maxBound !== undefined) {
+        p.pos += p.sign * curSpeed * deltaSec;
+        if (p.pos > p.maxBound) {
+          p.pos = p.maxBound;
+          p.sign = -1;
+        } else if (p.pos < p.minBound) {
+          p.pos = p.minBound;
+          p.sign = 1;
+        }
+        p.human.root.rotation.y =
+          p.axis === 'ns'
+            ? p.sign === 1
+              ? 0
+              : Math.PI
+            : p.sign === 1
+              ? Math.PI / 2
+              : -Math.PI / 2;
+      } else {
+        const absPos = Math.abs(p.pos);
+        const aboutToStepInRoad =
+          absPos >= p.crossZoneMin - 0.8 &&
+          absPos < p.crossZoneMin &&
+          ((p.pos * p.sign < 0 && p.pos < 0) || (p.pos * p.sign > 0 && p.pos > 0));
+        const crossSignalRed = p.axis === 'ns' ? ew === 'green' : ns === 'green';
 
-      const span = p.loopHalfLen * 2;
-      if (p.pos > p.loopHalfLen) p.pos -= span;
-      else if (p.pos < -p.loopHalfLen) p.pos += span;
+        curSpeed = aboutToStepInRoad && crossSignalRed ? 0 : p.speed;
+        p.pos += p.sign * curSpeed * deltaSec;
+
+        const span = p.loopHalfLen * 2;
+        if (p.pos > p.loopHalfLen) p.pos -= span;
+        else if (p.pos < -p.loopHalfLen) p.pos += span;
+      }
 
       if (p.axis === 'ns') {
-        p.group.position.z = p.pos;
+        p.human.root.position.z = p.pos;
       } else {
-        p.group.position.x = p.pos;
+        p.human.root.position.x = p.pos;
       }
 
       if (curSpeed > 0.05) {
-        p.walkPhase += deltaSec * curSpeed * 4.4;
-        const swing = Math.sin(p.walkPhase) * 0.42;
-        p.leftLeg.rotation.x = swing;
-        p.rightLeg.rotation.x = -swing;
-        p.leftArm.rotation.x = -swing * 0.85;
-        p.rightArm.rotation.x = swing * 0.85;
+        p.walkPhase += deltaSec * curSpeed * 3.85;
+        animateHyperRealisticHuman(p.human, {
+          mode: 'walk',
+          elapsedSec,
+          walkPhase: p.walkPhase,
+          phaseOffset: p.phaseOffset,
+        });
       } else {
-        p.leftLeg.rotation.x = 0;
-        p.rightLeg.rotation.x = 0;
-        p.leftArm.rotation.x = 0;
-        p.rightArm.rotation.x = 0;
+        animateHyperRealisticHuman(p.human, {
+          mode: 'idle_talk',
+          elapsedSec,
+          walkPhase: p.walkPhase,
+          phaseOffset: p.phaseOffset,
+        });
       }
+    }
+
+    for (let i = 0; i < stationaryPeople.length; i++) {
+      const sp = stationaryPeople[i];
+      if (sp.human.phoneScreen) sp.human.phoneScreen.visible = sp.mode === 'record_camera';
+      animateHyperRealisticHuman(sp.human, {
+        mode: sp.mode,
+        elapsedSec,
+        walkPhase: 0,
+        phaseOffset: sp.phaseOffset,
+      });
     }
 
     return { ew, ns };
   };
 
   const dispose = () => {
+    humanPool.dispose();
     geometriesToDispose.forEach((g) => g.dispose());
     materialsToDispose.forEach((m) => m.dispose());
     texturesToDispose.forEach((t) => t.dispose());
   };
 
-  return { cityGroup, obstacles, updateCityState, dispose };
+  return { cityGroup, obstacles, enterableBuildings, enterableMeshes, updateCityState, dispose };
 }

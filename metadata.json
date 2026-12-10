@@ -1,6 +1,6 @@
 {
-  "name": "Remix Helios Solar Engine",
-  "description": "High-precision 3D Solar Time, Zenith/Azimuth \u0026 NOAA Timezone Engine for Games and Simulations.",
+  "name": "Hora Solar Oficial E Hora NOAA Oficial Mundial 100% Atualizado",
+  "description": "High-precision 3D Solar Time, Zenith/Azimuth, NOAA Timezone Engine, Leap Seconds & Real-World Simulation.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
